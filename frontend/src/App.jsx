@@ -46,7 +46,7 @@ const SPEC = {
   extra_qemu_args: ["-cpu", "host"],
 };
 
-const EMPTY = { vms: [], config: null, host: null, catalog: { builds: [], images: [] }, shelf: { isos: [], devices: [] }, packs: [], qmp: null, currentErrors: 0 };
+const EMPTY = { vms: [], config: null, host: null, catalog: { builds: [], images: [] }, shelf: { isos: [], devices: [] }, packs: [], packerTemplates: [], qmp: null, currentErrors: 0 };
 
 export default function App() {
   const [data, setData] = useState(EMPTY);
@@ -95,6 +95,16 @@ export default function App() {
         } catch (_err) {
           packs = [];
         }
+        let packerTemplates = [];
+        try {
+          const templateResponse = await fetch("/api/v1/packer/templates");
+          if (templateResponse.ok) {
+            const body = await templateResponse.json();
+            if (Array.isArray(body)) packerTemplates = body;
+          }
+        } catch (_err) {
+          packerTemplates = [];
+        }
         let currentErrors = 0;
         try {
           const historyResponse = await fetch("/api/v1/history?scope=current");
@@ -117,7 +127,7 @@ export default function App() {
         }
         if (stop) return;
         setError("");
-        setData({ vms, config, host, catalog, shelf, packs, qmp, currentErrors });
+        setData({ vms, config, host, catalog, shelf, packs, packerTemplates, qmp, currentErrors });
         setSelectedId((id) => {
           if (id && vms.some((vm) => vm.id === id)) return id;
           if (id) return null;
@@ -135,7 +145,7 @@ export default function App() {
       stop = true;
       clearInterval(timer);
     };
-  }, [selectedId]);
+  }, [selectedId, menuTick]);
 
   const vm = data.vms.find((item) => item.id === selectedId) || null;
   const running = data.vms.filter((item) => ["pending", "starting", "booting", "ready"].includes(item.status));
@@ -143,7 +153,6 @@ export default function App() {
     + data.catalog.builds.filter((build) => !finishedBuild(build)).length
     + data.packs.filter((pack) => pack.status === "running").length;
   const dumpCount = data.catalog.images.length + data.catalog.builds.filter(finishedBuild).length;
-  void menuTick;
 
   const items = useMemo(() => [
     { key: "dashboard", icon: <DashboardOutlined />, label: "Dashboard" },
@@ -319,6 +328,7 @@ export default function App() {
                     config={data.config}
                     catalog={data.catalog}
                     shelf={data.shelf}
+                    packerTemplates={data.packerTemplates}
                     seed={seed}
                     onOpen={openPage}
                     onMenuRefresh={() => setMenuTick((value) => value + 1)}
@@ -330,6 +340,7 @@ export default function App() {
                     mode={mode}
                     config={data.config}
                     shelf={data.shelf}
+                    packerTemplates={data.packerTemplates}
                     onOpen={openPage}
                     onTemplate={(draft) => {
                       setSeed(draft);

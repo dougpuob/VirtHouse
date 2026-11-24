@@ -54,6 +54,63 @@ export function blankDraft() {
   };
 }
 
+const TEMPLATE_DRAFT_KEYS = [
+  "name",
+  "vm_name",
+  "disk_size",
+  "machine_type",
+  "cpus",
+  "memory",
+  "firmware",
+  "efi_code",
+  "efi_vars",
+  "boot_wait",
+  "boot_command",
+  "user_data",
+  "meta_data",
+  "communicator",
+  "username",
+  "password",
+  "timeout",
+  "shutdown_command",
+  "shutdown_timeout",
+];
+
+export function matchPackerTemplate(templates, filename) {
+  const stem = String(filename || "").replace(/\.iso$/i, "");
+  const list = Array.isArray(templates) ? templates : [];
+  for (const item of list) {
+    const pattern = String(item && item.iso_match || "").trim();
+    if (!pattern) continue;
+    try {
+      if (new RegExp(pattern, "i").test(stem)) return item;
+    } catch (_err) {
+      // Ignore bad iso_match patterns from disk.
+    }
+  }
+  return null;
+}
+
+export function applyPackerTemplate(template, overrides = {}) {
+  const base = blankDraft();
+  const patch = {};
+  for (const key of TEMPLATE_DRAFT_KEYS) {
+    if (template && template[key] != null) patch[key] = String(template[key]);
+  }
+  const provisioners = Array.isArray(overrides.provisioners)
+    ? overrides.provisioners
+    : Array.isArray(template && template.provisioners)
+      ? template.provisioners
+      : [];
+  return {
+    ...base,
+    ...patch,
+    ...overrides,
+    id: overrides.id || base.id,
+    provisioners,
+  };
+}
+
 export function workDirectory(config, name) {
   const root = config && config.paths && config.paths.work ? config.paths.work : "work";
   const leaf = String(name || "").trim().replace(/[\\/]/g, "") || "unnamed";

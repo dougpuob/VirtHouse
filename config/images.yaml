@@ -1,12 +1,24 @@
-# Builds and usable images.
-# This file is not process settings. Those stay in config/system.yaml.
-# builds: one entry per Packer build, with that build's status.
-# images: disks a machine may start from, and whether each one is usable.
-# file is the name inside the bases directory.
-
-builds: []
-
+builds:
+- name: ubuntu2404-q35-test-07
+  status: cancelled
+- name: ubuntu2404-test-08
+  status: failed
+- name: ubuntu2404-test-09
+  status: cancelled
+- name: ubuntu2404-test-10
+  status: cancelled
+- name: ubuntu2404-test-11
+  status: cancelled
+- name: ubuntu2404-test-12
+  status: cancelled
+- name: ubuntu2404-test-13
+  status: cancelled
+- name: ubuntu2404-test-14
+  status: done
 images:
-  - name: ubuntu2404-q35
-    file: ubuntu2404-q35.qcow2
-    status: usable
+- name: ubuntu2404-q35
+  file: ubuntu2404-q35.qcow2
+  status: usable
+- name: ubuntu2404-test-14
+  file: ubuntu2404-test-14.qcow2
+  status: usable

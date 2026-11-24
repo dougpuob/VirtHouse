@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from virthouse.api.deps import ConfigDep
 from virthouse.build.models import BuildRequest, BuildView
 from virthouse.build.runner import BuildRunner
+from virthouse.config.images import DEFAULT_IMAGES_PATH, save_images, upsert_build
 from virthouse.vm.vnc import proxy_vnc
 
 router = APIRouter(prefix="/builds", tags=["builds"])
@@ -17,6 +18,18 @@ router = APIRouter(prefix="/builds", tags=["builds"])
 
 def _runner(request: Request) -> BuildRunner:
     return request.app.state.builds
+
+
+def _catalog_status_hook(request: Request):
+    app = request.app
+
+    def record(name: str, status: str) -> None:
+        catalog = upsert_build(app.state.images, name, status)
+        path = getattr(app.state, "images_path", None) or DEFAULT_IMAGES_PATH
+        save_images(catalog, path)
+        app.state.images = catalog
+
+    return record
 
 
 @router.get("", response_model=list[BuildView])
@@ -33,6 +46,7 @@ async def start_build(body: BuildRequest, request: Request, config: ConfigDep) -
         hcl=body.hcl,
         work=Path(config.paths.work),
         history=request.app.state.history,
+        on_status=_catalog_status_hook(request),
     )
 
 

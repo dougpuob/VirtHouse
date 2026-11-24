@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Card, Descriptions, Form, Input, List, Select, Space, Table, Typography } from "antd";
 import { mediaOf } from "./iso.js";
-import { blankDraft, finishedBuild, loadDrafts, newId, packerGaps, packerHcl, saveDrafts, workDirectory } from "./packer.js";
+import { applyPackerTemplate, blankDraft, finishedBuild, loadDrafts, newId, packerGaps, packerHcl, saveDrafts, workDirectory } from "./packer.js";
 import PackRun from "./PackRun.jsx";
 
 const { Paragraph, Text, Title } = Typography;
@@ -15,7 +15,7 @@ function field(label, extra, control) {
   );
 }
 
-export default function Builder({ mode, config, catalog, shelf, seed, onOpen, onMenuRefresh, onSeedConsumed }) {
+export default function Builder({ mode, config, catalog, shelf, packerTemplates = [], seed, onOpen, onMenuRefresh, onSeedConsumed }) {
   const [drafts, setDrafts] = useState(loadDrafts);
   const [selectedId, setSelectedId] = useState(null);
   const [draft, setDraft] = useState(blankDraft);
@@ -26,6 +26,9 @@ export default function Builder({ mode, config, catalog, shelf, seed, onOpen, on
   const [starting, setStarting] = useState(false);
   const [runNote, setRunNote] = useState("");
   const [runTick, setRunTick] = useState(0);
+  const [promoteNote, setPromoteNote] = useState("");
+  const [promoting, setPromoting] = useState(false);
+  const [templateId, setTemplateId] = useState(undefined);
   const pinned = useRef(false);
 
   useEffect(() => {
@@ -122,6 +125,33 @@ export default function Builder({ mode, config, catalog, shelf, seed, onOpen, on
   }
 
   if (mode === "dump") {
+    async function promoteBuild() {
+      if (!build || promoting) return;
+      const name = build.name === "ubuntu2404-q35" ? "ubuntu2404-q35" : build.name;
+      const file = build.name === "ubuntu2404-q35" ? "ubuntu2404-q35.qcow2" : `${build.name}.qcow2`;
+      setPromoting(true);
+      setPromoteNote("");
+      try {
+        const response = await fetch("/api/v1/images/promote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ build: build.name, name, file }),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          setPromoteNote(typeof body.detail === "string" ? body.detail : "Promote failed.");
+          return;
+        }
+        setPickedImage(name);
+        setPickedBuild(null);
+        onMenuRefresh();
+      } catch (_err) {
+        setPromoteNote("Promote failed.");
+      } finally {
+        setPromoting(false);
+      }
+    }
+
     return (
       <div>
         <Title level={4} style={{ marginTop: 0 }}>Dump</Title>
@@ -135,6 +165,7 @@ export default function Builder({ mode, config, catalog, shelf, seed, onOpen, on
                 <List.Item
                   style={{ cursor: "pointer", background: (item.kind === "image" ? pickedImage === item.name && !pickedBuild : pickedBuild === item.name) ? "#e6f4ff" : undefined }}
                   onClick={() => {
+                    setPromoteNote("");
                     if (item.kind === "image") {
                       setPickedImage(item.name);
                       setPickedBuild(null);
@@ -167,7 +198,11 @@ export default function Builder({ mode, config, catalog, shelf, seed, onOpen, on
                   { key: "status", label: "Status", children: build.status },
                   { key: "out", label: "output_directory", children: workDirectory(config, build.name) },
                 ]} />
-                <Paragraph type="secondary" style={{ marginTop: 12 }}>Promoting this file into bases is not available from this page yet.</Paragraph>
+                <Space style={{ marginTop: 12 }}>
+                  <Button type="primary" loading={promoting} onClick={promoteBuild}>Promote</Button>
+                </Space>
+                <Paragraph type="secondary" style={{ marginTop: 12 }}>Promote copies the qcow2 into bases and records a usable image machines can start from.</Paragraph>
+                {promoteNote ? <Alert type="error" showIcon style={{ marginTop: 12 }} message={promoteNote} /> : null}
               </>
             ) : null}
             {!image && !build ? <Text type="secondary">Select a disk.</Text> : null}
@@ -184,15 +219,52 @@ export default function Builder({ mode, config, catalog, shelf, seed, onOpen, on
     if (!draft.name.trim() || gaps.length || packing) return;
     setStarting(true);
     setRunNote("");
-    const next = drafts.some((item) => item.id === draft.id)
-      ? drafts.map((item) => (item.id === draft.id ? draft : item))
-      : [...drafts, draft];
-    persist(next, draft.id);
+    let active = draft;
     try {
+      // Re-load the selected Packer template from the API so a stale localStorage
+      // draft cannot ship an old boot_command / user_data without efibootmgr.
+      if (templateId) {
+        const templateResponse = await fetch(`/api/v1/packer/templates/${encodeURIComponent(templateId)}`);
+        if (templateResponse.ok) {
+          const template = await templateResponse.json();
+          active = applyPackerTemplate(template, {
+            iso: draft.iso,
+            iso_checksum: draft.iso_checksum,
+            id: draft.id,
+            name: draft.name,
+          });
+          setDraft(active);
+          // #region agent log
+          fetch("http://localhost:7308/ingest/e7ba8497-4d95-416e-9326-21f63e29f916", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "2a8887" },
+            body: JSON.stringify({
+              sessionId: "2a8887",
+              runId: active.name,
+              hypothesisId: "A",
+              location: "Builder.jsx:runPack",
+              message: "refreshed template before packer run",
+              data: {
+                templateId,
+                has_efibootmgr: String(active.user_data || "").includes("efibootmgr"),
+                boot_cmd_has_backslash_semi: String(active.boot_command || "").includes("\\;"),
+                boot_cmd_has_clean_semi: /nocloud-net;s=/.test(String(active.boot_command || "")),
+                boot_cmd_has_quoted_ds: /ds="nocloud-net;s=/.test(String(active.boot_command || "")),
+              },
+              timestamp: Date.now(),
+            }),
+          }).catch(() => {});
+          // #endregion
+        }
+      }
+      const next = drafts.some((item) => item.id === active.id)
+        ? drafts.map((item) => (item.id === active.id ? active : item))
+        : [...drafts, active];
+      persist(next, active.id);
       const response = await fetch("/api/v1/builds", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: draft.name.trim(), hcl }),
+        body: JSON.stringify({ name: active.name.trim(), hcl: packerHcl(config, active) }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -278,7 +350,36 @@ export default function Builder({ mode, config, catalog, shelf, seed, onOpen, on
           ) : (
             <Form layout="horizontal" labelCol={{ flex: "168px" }} wrapperCol={{ flex: "1 1 280px" }} labelWrap>
               <Paragraph>Packer installs from the ISO, then writes one qcow2. Run starts that QEMU and opens its display on this page. It is not listed under Machines.</Paragraph>
-              <Space wrap style={{ marginBottom: 12 }}>
+              <Space wrap style={{ marginBottom: 12 }} align="center">
+                <Select
+                  style={{ minWidth: 220 }}
+                  placeholder="Packer template"
+                  value={templateId}
+                  allowClear
+                  options={packerTemplates.map((item) => ({ value: item.id, label: item.title || item.id }))}
+                  onChange={async (value) => {
+                    setTemplateId(value);
+                    if (!value) return;
+                    let template = packerTemplates.find((item) => item.id === value);
+                    try {
+                      const response = await fetch(`/api/v1/packer/templates/${encodeURIComponent(value)}`);
+                      if (response.ok) template = await response.json();
+                    } catch (_err) {
+                      // Fall back to the in-memory template list.
+                    }
+                    if (!template) return;
+                    const nextDraft = applyPackerTemplate(template, {
+                      iso: draft.iso,
+                      iso_checksum: draft.iso_checksum,
+                      id: draft.id,
+                    });
+                    setSelectedId(nextDraft.id);
+                    setDraft(nextDraft);
+                    setRunId(null);
+                    setPickedBuild(null);
+                    setRunNote("");
+                  }}
+                />
                 <Button
                   onClick={() => {
                     if (!draft.name.trim()) return;

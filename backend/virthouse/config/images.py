@@ -42,3 +42,34 @@ def load_images(path: str | Path | None = None) -> ImageCatalog:
     if not isinstance(raw, dict):
         raise ValueError(f"Image catalog root must be a mapping, got {type(raw).__name__}")
     return ImageCatalog.model_validate(raw)
+
+
+def save_images(catalog: ImageCatalog, path: str | Path | None = None) -> Path:
+    """Write the catalog back to images.yaml."""
+    catalog_path = Path(path).expanduser().resolve() if path is not None else DEFAULT_IMAGES_PATH.resolve()
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = catalog.model_dump()
+    text = yaml.safe_dump(payload, default_flow_style=False, sort_keys=False)
+    catalog_path.write_text(text, encoding="utf-8")
+    return catalog_path
+
+
+def upsert_build(catalog: ImageCatalog, name: str, status: str) -> ImageCatalog:
+    """Insert or replace one build row by name."""
+    leaf = str(name).strip()
+    if not leaf:
+        raise ValueError("build name is required")
+    builds = [item for item in catalog.builds if item.name != leaf]
+    builds.append(BuildRecord(name=leaf, status=status))
+    return ImageCatalog(builds=builds, images=list(catalog.images))
+
+
+def upsert_image(catalog: ImageCatalog, name: str, file: str, status: str) -> ImageCatalog:
+    """Insert or replace one usable-image row by name."""
+    leaf = str(name).strip()
+    disk = str(file).strip()
+    if not leaf or not disk:
+        raise ValueError("image name and file are required")
+    images = [item for item in catalog.images if item.name != leaf]
+    images.append(UsableImage(name=leaf, file=disk, status=status))
+    return ImageCatalog(builds=list(catalog.builds), images=images)

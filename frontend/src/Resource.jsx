@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { Alert, Button, Card, Checkbox, Descriptions, Input, List, Select, Space, Table, Typography } from "antd";
 import { checksumReady, commitIso, formatBytes, isoRecords, mediaOf } from "./iso.js";
-import { isoPath } from "./packer.js";
-import { blankDraft } from "./packer.js";
+import { applyPackerTemplate, blankDraft, isoPath, matchPackerTemplate } from "./packer.js";
 import { defaultPassName, ensurePassDesigns, guestAttach, savePass, slotOk, usbPlace } from "./pass.js";
 
 const { Paragraph, Text, Title } = Typography;
 
-export default function Resource({ mode, config, shelf, onOpen, onTemplate }) {
+export default function Resource({ mode, config, shelf, packerTemplates = [], onOpen, onTemplate }) {
   const [savedIso, setSavedIso] = useState(isoRecords);
   const [selectedIso, setSelectedIso] = useState(shelf.isos[0] ? shelf.isos[0].name : null);
   const [designs, setDesigns] = useState(() => ensurePassDesigns(shelf.devices));
@@ -109,6 +108,15 @@ export default function Resource({ mode, config, shelf, onOpen, onTemplate }) {
                 <Button
                   type="primary"
                   onClick={() => {
+                    const matched = matchPackerTemplate(packerTemplates, iso.name);
+                    if (matched) {
+                      onTemplate(applyPackerTemplate(matched, {
+                        iso: iso.name,
+                        iso_checksum: media.checksum,
+                        firmware: media.firmware === "bios" ? "bios" : matched.firmware || media.firmware,
+                      }));
+                      return;
+                    }
                     const next = blankDraft();
                     next.iso = iso.name;
                     next.iso_checksum = media.checksum;

@@ -51,8 +51,38 @@
         },
       };
       window.virthouseScreen = api;
+
+      let lastSize = "";
+      function publishSize() {
+        const canvas = screen.querySelector("canvas");
+        const width = canvas?.width || 0;
+        const height = canvas?.height || 0;
+        if (!width || !height) return;
+        const key = `${width}x${height}`;
+        if (key === lastSize) return;
+        lastSize = key;
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(
+            { type: "virthouse-desktop-size", width, height, buildId, id, host: hostDesktop },
+            location.origin,
+          );
+        }
+      }
+
+      const sizeObserver = new ResizeObserver(() => publishSize());
+      sizeObserver.observe(screen);
+      const canvasWatcher = new MutationObserver(() => {
+        const canvas = screen.querySelector("canvas");
+        if (canvas) sizeObserver.observe(canvas);
+        publishSize();
+      });
+      canvasWatcher.observe(screen, { childList: true, subtree: true });
+
       rfb.addEventListener("connect", () => {
         api.connected = true;
+        publishSize();
+        requestAnimationFrame(publishSize);
+        setTimeout(publishSize, 250);
       });
       rfb.addEventListener("disconnect", (event) => {
         api.connected = false;

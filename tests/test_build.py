@@ -45,10 +45,12 @@ def test_instrument_hcl_adds_vnc_and_qmp() -> None:
     assert "bootindex" not in text
 
 
-def test_instrument_hcl_boots_the_uefi_cd_first() -> None:
+def test_instrument_hcl_prefers_uefi_disk_over_cd() -> None:
     hcl = 'source "qemu" "image" {\n  efi_boot = true\n  iso_url = "disc.iso"\n}\n'
     text = instrument_hcl(hcl, Path("/tmp/packer.qmp"), 5911)
-    assert '[ "-global", "ide-cd.bootindex=0" ]' in text
+    assert '[ "-global", "virtio-blk-pci.bootindex=1" ]' in text
+    assert '[ "-global", "ide-cd.bootindex=2" ]' in text
+    assert "ide-cd.bootindex=0" not in text
     assert text.index("qemuargs") < text.index("efi_boot")
 
 
@@ -312,11 +314,62 @@ sleep 30
             assert exc.code == 1008
 
 
-def _app(tmp_path: Path, runner: BuildRunner):
+def _app(tmp_path: Path, runner: BuildRunner, images_path: Path | None = None):
     cfg = load_config(REPO_ROOT / "config" / "system.yaml")
     cfg.paths.work = str(tmp_path / "work")
     cfg.paths.history = str(tmp_path / "history.db")
-    return create_app(cfg, manager=_Manager(), builds=runner)
+    kwargs = {"config": cfg, "manager": _Manager(), "builds": runner}
+    if images_path is not None:
+        from virthouse.config.images import load_images
+
+        kwargs["images"] = load_images(images_path)
+        kwargs["images_path"] = images_path
+    return create_app(**kwargs)
+
+
+async def test_runner_calls_on_status_when_done(tmp_path: Path) -> None:
+    script = tmp_path / "fake-packer"
+    _script(script, "#!/bin/sh\nif [ \"$1\" = init ]; then exit 0; fi\nexit 0\n")
+    seen: list[tuple[str, str]] = []
+    runner = BuildRunner(packer=str(script), capture=_capture_factory(), interval=0.05)
+    view = await runner.start(
+        name="demo",
+        hcl=SAMPLE,
+        work=tmp_path / "work",
+        on_status=lambda name, status: seen.append((name, status)),
+    )
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        view = runner.get(view.id)
+        if view.status != "running":
+            break
+        await _asleep()
+    assert view.status == "done"
+    assert seen == [("demo", "done")]
+
+
+def test_api_records_build_status_in_catalog(tmp_path: Path) -> None:
+    from virthouse.config.images import ImageCatalog, load_images, save_images
+
+    script = tmp_path / "fake-packer"
+    _script(script, "#!/bin/sh\nif [ \"$1\" = init ]; then exit 0; fi\nexit 0\n")
+    images_path = tmp_path / "images.yaml"
+    save_images(ImageCatalog(builds=[], images=[]), images_path)
+    runner = BuildRunner(packer=str(script), capture=_capture_factory(), interval=0.05)
+    app = _app(tmp_path, runner, images_path=images_path)
+    with TestClient(app) as client:
+        created = client.post("/api/v1/builds", json={"name": "demo", "hcl": SAMPLE})
+        assert created.status_code == 201
+        run_id = created.json()["id"]
+        deadline = time.monotonic() + 5
+        body = created.json()
+        while time.monotonic() < deadline and body["status"] == "running":
+            time.sleep(0.05)
+            body = client.get(f"/api/v1/builds/{run_id}").json()
+        assert body["status"] == "done"
+        catalog = client.get("/api/v1/images").json()
+    assert catalog["builds"][-1] == {"name": "demo", "status": "done"}
+    assert load_images(images_path).builds[-1].status == "done"
 
 
 async def _asleep() -> None:
