@@ -19,6 +19,7 @@ firmware: uefi
 efi_code: /usr/share/OVMF/OVMF_CODE_4M.fd
 efi_vars: /usr/share/OVMF/OVMF_VARS_4M.fd
 boot_wait: 15s
+boot_key_interval: 40ms
 boot_command: |
   e<wait>
   <down><down><down><end>

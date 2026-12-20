@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,11 @@ class PackerTemplate(BaseModel):
     timeout: str = "5m"
     shutdown_command: str = ""
     shutdown_timeout: str = "5m"
+    disk_interface: str = "virtio"
+    net_device: str = "virtio-net"
+    boot_key_interval: str = ""
+    floppy_files: dict[str, str] = Field(default_factory=dict)
+    cd_files: dict[str, str] = Field(default_factory=dict)
     provisioners: list[dict] = Field(default_factory=list)
 
     @field_validator("id", "title")
@@ -91,6 +97,9 @@ class PackerTemplate(BaseModel):
         "name",
         "vm_name",
         "iso_match",
+        "disk_interface",
+        "net_device",
+        "boot_key_interval",
         mode="before",
     )
     @classmethod
@@ -130,6 +139,23 @@ def list_templates(directory: str | Path | None = None) -> list[PackerTemplate]:
     return templates
 
 
+def match_template(filename: str, directory: str | Path | None = None) -> PackerTemplate | None:
+    """Return the first template whose iso_match fits this ISO file name."""
+    stem = Path(filename).stem
+    name = Path(filename).name
+    for item in list_templates(directory):
+        pattern = (item.iso_match or "").strip()
+        if not pattern:
+            continue
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE)
+        except re.error:
+            continue
+        if compiled.search(stem) or compiled.search(name):
+            return item
+    return None
+
+
 def get_template(template_id: str, directory: str | Path | None = None) -> PackerTemplate:
     """Return one template by id, or raise PackerTemplateError."""
     wanted = str(template_id or "").strip()
@@ -150,12 +176,28 @@ def load_template_file(path: str | Path, root: str | Path | None = None) -> Pack
     merged = _load_merged_mapping(file_path, base_root, stack=())
     packages = _as_package_list(merged.pop("packages", None))
     merged.pop("include", None)
-    payload = {key: merged.get(key) for key in ("id", "title", "iso_match", *_DRAFT_KEYS, "provisioners")}
+    payload = {
+        key: merged.get(key)
+        for key in (
+            "id",
+            "title",
+            "iso_match",
+            *_DRAFT_KEYS,
+            "disk_interface",
+            "net_device",
+            "boot_key_interval",
+            "floppy_files",
+            "cd_files",
+            "provisioners",
+        )
+    }
     if payload.get("provisioners") is None:
         payload["provisioners"] = []
     if not isinstance(payload["provisioners"], list):
         raise PackerTemplateError(f"provisioners must be a list: {file_path.name}")
-    if packages:
+    payload["floppy_files"] = _as_file_map(payload.get("floppy_files"), "floppy_files", file_path.name)
+    payload["cd_files"] = _as_file_map(payload.get("cd_files"), "cd_files", file_path.name)
+    if packages and str(payload.get("user_data") or "").strip():
         payload["user_data"] = _inject_packages(str(payload.get("user_data") or ""), packages)
     try:
         return PackerTemplate.model_validate(payload)
@@ -218,6 +260,20 @@ def _merge_template_dicts(base: dict[str, Any], overlay: dict[str, Any]) -> dict
             continue
         result[key] = value
     return result
+
+
+def _as_file_map(value: object, label: str, filename: str) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise PackerTemplateError(f"{label} must be a mapping of file name to text: {filename}")
+    files: dict[str, str] = {}
+    for raw_name, raw_body in value.items():
+        name = Path(str(raw_name)).name
+        if not name or name in {".", ".."}:
+            raise PackerTemplateError(f"{label} has an invalid file name: {filename}")
+        files[name] = "" if raw_body is None else str(raw_body)
+    return files
 
 
 def _as_package_list(value: object) -> list[str]:

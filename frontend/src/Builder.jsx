@@ -1,500 +1,1070 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Card, Descriptions, Form, Input, List, Select, Space, Table, Typography } from "antd";
-import { mediaOf } from "./iso.js";
-import { applyPackerTemplate, blankDraft, finishedBuild, loadDrafts, newId, packerGaps, packerHcl, saveDrafts, workDirectory } from "./packer.js";
-import PackRun from "./PackRun.jsx";
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  Collapse,
+  Empty,
+  Input,
+  InputNumber,
+  List,
+  Modal,
+  Popconfirm,
+  Radio,
+  Space,
+  Tag,
+  Tooltip,
+  Typography,
+} from "antd";
+import {
+  CheckCircleOutlined,
+  DeleteOutlined,
+  FileTextOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  RedoOutlined,
+  WarningOutlined,
+} from "@ant-design/icons";
+import { formatBytes } from "./iso.js";
+import PackRun, {
+  CopyButton,
+  cleanLine,
+  clockLabel,
+  extractErrorSummary,
+  formatDuration,
+  formatTimestamp,
+} from "./PackRun.jsx";
 
 const { Paragraph, Text, Title } = Typography;
-const { TextArea } = Input;
 
-function field(label, extra, control) {
-  return (
-    <Form.Item label={label} extra={extra} style={{ marginBottom: 12 }}>
-      {control}
-    </Form.Item>
-  );
+const VIRTIO_WIN_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/";
+const ACTIVE_VM_STATES = new Set(["pending", "starting", "booting", "ready"]);
+
+function imageSize(bytes) {
+  if (!bytes && bytes !== 0) return "—";
+  if (bytes < 1024 * 1024 * 1024) return Math.max(1, Math.round(bytes / (1024 * 1024))) + " MB";
+  return formatBytes(bytes);
 }
 
-export default function Builder({ mode, config, catalog, shelf, packerTemplates = [], seed, onOpen, onMenuRefresh, onSeedConsumed }) {
-  const [drafts, setDrafts] = useState(loadDrafts);
-  const [selectedId, setSelectedId] = useState(null);
-  const [draft, setDraft] = useState(blankDraft);
-  const [pickedBuild, setPickedBuild] = useState(null);
-  const [pickedImage, setPickedImage] = useState(catalog.images[0] ? catalog.images[0].name : null);
-  const [runs, setRuns] = useState([]);
-  const [runId, setRunId] = useState(null);
+function runDurationText(run) {
+  if (!run.started_at || !run.finished_at) return "";
+  const ms = Date.parse(run.finished_at) - Date.parse(run.started_at);
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  return formatDuration(ms);
+}
+
+function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onOpenReady }) {
+  const [isoName, setIsoName] = useState("");
+  const [osId, setOsId] = useState("");
+  const [osTouched, setOsTouched] = useState(false);
+  const [imageName, setImageName] = useState("");
+  const [overwrite, setOverwrite] = useState(false);
+  const [seedBanner, setSeedBanner] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [runNote, setRunNote] = useState("");
-  const [runTick, setRunTick] = useState(0);
-  const [promoteNote, setPromoteNote] = useState("");
-  const [promoting, setPromoting] = useState(false);
-  const [templateId, setTemplateId] = useState(undefined);
-  const pinned = useRef(false);
+  const [note, setNote] = useState("");
+  const seeded = useRef(false);
 
   useEffect(() => {
     if (!seed) return;
-    pinned.current = true;
-    setRunId(null);
-    setPickedBuild(null);
-    setSelectedId(seed.id || null);
-    setDraft({
-      ...blankDraft(),
-      ...seed,
-      id: seed.id || newId(),
-      provisioners: Array.isArray(seed.provisioners) ? seed.provisioners : [],
-    });
+    seeded.current = true;
+    if (seed.iso && isos.some((item) => item.name === seed.iso)) {
+      setIsoName(seed.iso);
+      setOsTouched(Boolean(seed.template));
+    }
+    if (seed.template) {
+      setOsId(seed.template);
+      setOsTouched(true);
+    }
+    if (seed.name) {
+      setImageName(seed.name);
+      setAdvancedOpen(true);
+    }
+    setOverwrite(Boolean(seed.overwrite));
+    if (seed.reason === "retry") {
+      setSeedBanner("Pre-filled from failed install \"" + (seed.name || "previous") + "\". Adjust options if needed and click Start Install.");
+    } else if (seed.reason === "rebuild") {
+      setSeedBanner("Rebuilding \"" + (seed.name || "image") + "\". Any previous work directory with this name will be replaced.");
+    } else if (seed.iso) {
+      setSeedBanner("Pre-filled from ISO library: " + seed.iso);
+    } else {
+      setSeedBanner("");
+    }
+    setNote("");
     onSeedConsumed?.();
-  }, [seed]);
+  }, [seed, isos]);
 
   useEffect(() => {
-    if (mode !== "creating") return undefined;
-    let stop = false;
-    async function poll() {
-      try {
-        const response = await fetch("/api/v1/builds");
-        if (!response.ok || stop) return;
-        const body = await response.json();
-        if (!stop) setRuns(Array.isArray(body) ? body : []);
-      } catch (_err) {
-        if (!stop) setRuns([]);
-      }
-    }
-    poll();
-    const timer = setInterval(poll, 2000);
-    return () => {
-      stop = true;
-      clearInterval(timer);
-    };
-  }, [mode, runTick]);
+    if (isoName && isos.some((item) => item.name === isoName)) return;
+    if (seeded.current && isoName) return;
+    if (isos.length) setIsoName(isos[0].name);
+  }, [isos, isoName]);
+
+  const iso = isos.find((item) => item.name === isoName) || null;
 
   useEffect(() => {
-    if (pinned.current || runId || pickedBuild) return;
-    const live = runs.find((item) => item.status === "running");
-    if (live) setRunId(live.id);
-  }, [runs, runId, pickedBuild]);
+    if (osTouched) return;
+    setOsId(iso && iso.recipe_id ? iso.recipe_id : "");
+  }, [iso && iso.name, iso && iso.recipe_id, osTouched]);
 
-  function persist(nextDrafts, id) {
-    setDrafts(nextDrafts);
-    saveDrafts(nextDrafts);
-    onMenuRefresh();
-    if (id) setSelectedId(id);
-  }
+  const os = options.find((item) => item.id === osId) || null;
+  const installing = runs.some((item) => item.status === "running");
+  const needsDrivers = Boolean(os && os.needs_virtio_win && !os.virtio_win_available);
+  const detected = iso && iso.recipe_id ? options.find((item) => item.id === iso.recipe_id) : null;
 
-  function update(patch) {
-    setDraft((current) => ({ ...current, ...patch }));
-  }
-
-  function chooseIso(name) {
-    const item = shelf.isos.find((entry) => entry.name === name);
-    const patch = { iso: name };
-    if (item) {
-      const media = mediaOf(item);
-      if (!draft.iso_checksum.trim() && media.checksum) patch.iso_checksum = media.checksum;
-      patch.firmware = media.firmware;
-      patch.communicator = media.os === "Windows" ? "winrm" : "ssh";
-      if (!draft.vm_name.trim()) patch.vm_name = `${item.name.replace(/\.iso$/i, "")}.qcow2`;
-    }
-    update(patch);
-  }
-
-  const hcl = useMemo(() => packerHcl(config, draft), [config, draft]);
-  const gaps = packerGaps(draft);
-  const done = catalog.builds.filter(finishedBuild);
-  const image = catalog.images.find((item) => item.name === pickedImage);
-  const build = done.find((item) => item.name === pickedBuild);
-
-  if (mode === "builder") {
-    return (
-      <div>
-        <Title level={4} style={{ marginTop: 0 }}>Builder</Title>
-        <Paragraph>Builder runs Packer with the QEMU plugin. Creating is where you set the template and run it. Packer starts its own QEMU and types on that display. Creating keeps a screenshot each time the picture changes. That QEMU is not a machine. The qcow2 is written under the work directory, then listed in Dump.</Paragraph>
-        <Table
-          pagination={false}
-          rowKey="key"
-          dataSource={[
-            { key: "creating", page: "Creating", holds: "The template, then the running pack and screenshots of its display" },
-            { key: "dump", page: "Dump", holds: "The qcow2 Packer wrote, and images a machine can already start from" },
-          ]}
-          columns={[
-            { title: "Page", dataIndex: "page", render: (label, row) => <Button type="link" style={{ padding: 0 }} onClick={() => onOpen(row.key)}>{label}</Button> },
-            { title: "Holds", dataIndex: "holds" },
-          ]}
-        />
-      </div>
-    );
-  }
-
-  if (mode === "dump") {
-    async function promoteBuild() {
-      if (!build || promoting) return;
-      const name = build.name === "ubuntu2404-q35" ? "ubuntu2404-q35" : build.name;
-      const file = build.name === "ubuntu2404-q35" ? "ubuntu2404-q35.qcow2" : `${build.name}.qcow2`;
-      setPromoting(true);
-      setPromoteNote("");
-      try {
-        const response = await fetch("/api/v1/images/promote", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ build: build.name, name, file }),
-        });
-        const body = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          setPromoteNote(typeof body.detail === "string" ? body.detail : "Promote failed.");
-          return;
-        }
-        setPickedImage(name);
-        setPickedBuild(null);
-        onMenuRefresh();
-      } catch (_err) {
-        setPromoteNote("Promote failed.");
-      } finally {
-        setPromoting(false);
-      }
-    }
-
-    return (
-      <div>
-        <Title level={4} style={{ marginTop: 0 }}>Dump</Title>
-        <Paragraph>Packer writes the qcow2 into that build's output directory under work. A machine does not boot that file directly. Promoting it into bases records a usable image, and a later start creates an overlay.</Paragraph>
-        <div style={{ display: "grid", gridTemplateColumns: "240px minmax(0, 1fr)", gap: 16 }}>
-          <Card title="Disks" size="small">
-            <List
-              dataSource={[...catalog.images.map((item) => ({ kind: "image", ...item })), ...done.map((item) => ({ kind: "build", ...item }))]}
-              locale={{ emptyText: "No finished disk is recorded." }}
-              renderItem={(item) => (
-                <List.Item
-                  style={{ cursor: "pointer", background: (item.kind === "image" ? pickedImage === item.name && !pickedBuild : pickedBuild === item.name) ? "#e6f4ff" : undefined }}
-                  onClick={() => {
-                    setPromoteNote("");
-                    if (item.kind === "image") {
-                      setPickedImage(item.name);
-                      setPickedBuild(null);
-                    } else {
-                      setPickedBuild(item.name);
-                      setPickedImage(null);
-                    }
-                  }}
-                >
-                  <List.Item.Meta title={item.name} description={item.status} />
-                </List.Item>
-              )}
-            />
-          </Card>
-          <Card title={image && !pickedBuild ? image.name : build ? build.name : "Disk"} size="small">
-            {image && !pickedBuild ? (
-              <>
-                <Descriptions column={1} size="small" items={[
-                  { key: "file", label: "File", children: image.file },
-                  { key: "status", label: "Status", children: image.status },
-                  { key: "dir", label: "Directory", children: config && config.paths ? config.paths.bases : "—" },
-                  { key: "use", label: "Use", children: "A machine starts from a new overlay of this file." },
-                ]} />
-                <Paragraph type="secondary" style={{ marginTop: 12 }}>images.yaml has the name, file, and status. It does not store a Packer manifest for this disk.</Paragraph>
-              </>
-            ) : null}
-            {build ? (
-              <>
-                <Descriptions column={1} size="small" items={[
-                  { key: "status", label: "Status", children: build.status },
-                  { key: "out", label: "output_directory", children: workDirectory(config, build.name) },
-                ]} />
-                <Space style={{ marginTop: 12 }}>
-                  <Button type="primary" loading={promoting} onClick={promoteBuild}>Promote</Button>
-                </Space>
-                <Paragraph type="secondary" style={{ marginTop: 12 }}>Promote copies the qcow2 into bases and records a usable image machines can start from.</Paragraph>
-                {promoteNote ? <Alert type="error" showIcon style={{ marginTop: 12 }} message={promoteNote} /> : null}
-              </>
-            ) : null}
-            {!image && !build ? <Text type="secondary">Select a disk.</Text> : null}
-          </Card>
-        </div>
-      </div>
-    );
-  }
-
-  const recorded = catalog.builds.find((item) => item.name === pickedBuild && !finishedBuild(item));
-  const run = runs.find((item) => item.id === runId) || null;
-  const packing = runs.some((item) => item.status === "running");
-  async function runPack() {
-    if (!draft.name.trim() || gaps.length || packing) return;
+  async function startInstall() {
+    if (!iso || !os || installing || starting) return;
     setStarting(true);
-    setRunNote("");
-    let active = draft;
+    setNote("");
     try {
-      // Re-load the selected Packer template from the API so a stale localStorage
-      // draft cannot ship an old boot_command / user_data without efibootmgr.
-      if (templateId) {
-        const templateResponse = await fetch(`/api/v1/packer/templates/${encodeURIComponent(templateId)}`);
-        if (templateResponse.ok) {
-          const template = await templateResponse.json();
-          active = applyPackerTemplate(template, {
-            iso: draft.iso,
-            iso_checksum: draft.iso_checksum,
-            id: draft.id,
-            name: draft.name,
-          });
-          setDraft(active);
-          // #region agent log
-          fetch("http://localhost:7308/ingest/e7ba8497-4d95-416e-9326-21f63e29f916", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "2a8887" },
-            body: JSON.stringify({
-              sessionId: "2a8887",
-              runId: active.name,
-              hypothesisId: "A",
-              location: "Builder.jsx:runPack",
-              message: "refreshed template before packer run",
-              data: {
-                templateId,
-                has_efibootmgr: String(active.user_data || "").includes("efibootmgr"),
-                boot_cmd_has_backslash_semi: String(active.boot_command || "").includes("\\;"),
-                boot_cmd_has_clean_semi: /nocloud-net;s=/.test(String(active.boot_command || "")),
-                boot_cmd_has_quoted_ds: /ds="nocloud-net;s=/.test(String(active.boot_command || "")),
-              },
-              timestamp: Date.now(),
-            }),
-          }).catch(() => {});
-          // #endregion
-        }
-      }
-      const next = drafts.some((item) => item.id === active.id)
-        ? drafts.map((item) => (item.id === active.id ? active : item))
-        : [...drafts, active];
-      persist(next, active.id);
       const response = await fetch("/api/v1/builds", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: active.name.trim(), hcl: packerHcl(config, active) }),
+        body: JSON.stringify({
+          iso: iso.name,
+          template: os.id,
+          name: imageName.trim(),
+          overwrite,
+        }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
-        setRunNote(typeof body.detail === "string" ? body.detail : "Packer did not start.");
+        setNote(typeof body.detail === "string" ? body.detail : "The install could not be started.");
         return;
       }
-      pinned.current = true;
-      setPickedBuild(null);
-      setRunId(body.id);
-      setRunTick((value) => value + 1);
+      setImageName("");
+      setOverwrite(false);
+      setSeedBanner("");
+      onStarted(body.id);
     } catch (_err) {
-      setRunNote("Packer did not start.");
+      setNote("The install could not be started.");
     } finally {
       setStarting(false);
     }
   }
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, maxWidth: 920 }}>
+      {seedBanner ? (
+        <Alert
+          type="info"
+          showIcon
+          closable
+          onClose={() => setSeedBanner("")}
+          message={seedBanner}
+        />
+      ) : null}
+
+      <Card size="small" title={<span><Tag color="orange">1</Tag>Select an ISO image</span>}>
+        {isos.length ? (
+          <List
+            dataSource={isos}
+            renderItem={(item) => {
+              const active = iso && iso.name === item.name;
+              const match = item.recipe_id ? options.find((option) => option.id === item.recipe_id) : null;
+              return (
+                <List.Item
+                  style={{
+                    cursor: "pointer",
+                    padding: "10px 12px",
+                    borderRadius: 6,
+                    background: active ? "#fff4e6" : undefined,
+                  }}
+                  onClick={() => {
+                    setIsoName(item.name);
+                    setOsTouched(false);
+                    setNote("");
+                  }}
+                >
+                  <Radio checked={Boolean(active)} />
+                  <List.Item.Meta
+                    style={{ marginLeft: 12 }}
+                    title={item.name}
+                    description={match ? "Detected: " + match.title : "Operating system not detected from file name"}
+                  />
+                  <Text type="secondary">{imageSize(item.bytes)}</Text>
+                </List.Item>
+              );
+            }}
+          />
+        ) : (
+          <Empty description="No ISO images yet. Copy an ISO file into the ISO directory, then come back here." />
+        )}
+      </Card>
+
+      <Card size="small" title={<span><Tag color="orange">2</Tag>Select the operating system</span>}>
+        <Radio.Group
+          value={osId || undefined}
+          onChange={(event) => {
+            setOsId(event.target.value);
+            setOsTouched(true);
+            setNote("");
+          }}
+          style={{ display: "flex", flexWrap: "wrap", gap: 12 }}
+        >
+          {options.map((option) => (
+            <Radio.Button key={option.id} value={option.id} style={{ height: "auto", padding: "8px 16px" }}>
+              <Space direction="vertical" size={0}>
+                <Text strong>{option.title}</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {detected && detected.id === option.id ? "Matches selected ISO" : option.os}
+                </Text>
+              </Space>
+            </Radio.Button>
+          ))}
+        </Radio.Group>
+        {iso && !os ? (
+          <Alert type="info" showIcon style={{ marginTop: 12 }} message="Choose which operating system this ISO installs." />
+        ) : null}
+        {needsDrivers ? (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginTop: 12 }}
+            message="Windows needs the virtio-win driver disc"
+            description={(
+              <span>
+                Copy <Text code>virtio-win.iso</Text> into the ISO directory so Windows can see its disk during setup.{" "}
+                Download it from <a href={VIRTIO_WIN_URL} target="_blank" rel="noreferrer">Fedora virtio-win</a>.
+              </span>
+            )}
+          />
+        ) : null}
+      </Card>
+
+      <Collapse
+        ghost
+        activeKey={advancedOpen ? ["advanced"] : []}
+        onChange={(keys) => setAdvancedOpen(keys.length > 0)}
+        items={[{
+          key: "advanced",
+          label: "Advanced options",
+          children: (
+            <Space direction="vertical" size={12} style={{ maxWidth: 440, width: "100%" }}>
+              <div>
+                <Text>Image name</Text>
+                <Input
+                  value={imageName}
+                  placeholder={os ? os.default_name : "auto"}
+                  onChange={(event) => setImageName(event.target.value)}
+                  style={{ marginTop: 4 }}
+                />
+                <Paragraph type="secondary" style={{ marginTop: 4, marginBottom: 0, fontSize: 12 }}>
+                  Optional. Leave blank to use the default name ({os ? os.default_name : "auto"}).
+                </Paragraph>
+              </div>
+              <Checkbox checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)}>
+                Replace existing work directory if this image name was built before
+              </Checkbox>
+            </Space>
+          ),
+        }]}
+      />
+
+      {note ? <Alert type="error" showIcon message={note} /> : null}
+
+      <Space wrap align="center">
+        <Button
+          type="primary"
+          size="large"
+          icon={<PlusOutlined />}
+          loading={starting}
+          disabled={!iso || !os || installing || needsDrivers}
+          onClick={startInstall}
+        >
+          Start Install
+        </Button>
+        {iso && os ? (
+          <Text type="secondary">
+            Installs {os.title} from {iso.name} unattended (typically 6–40 min).
+          </Text>
+        ) : null}
+      </Space>
+
+      <Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12 }}>
+        Finished images move automatically to{" "}
+        <Button type="link" size="small" style={{ padding: 0 }} onClick={onOpenReady}>Ready</Button>.
+        Failed or cancelled installs are kept in Failure so you can inspect screenshots and retry.
+      </Paragraph>
+    </div>
+  );
+}
+
+function InstallingView({ isos, options, runs, seed, onSeedConsumed, onRefresh, onOpenReady }) {
+  const activeRun = runs.find((item) => item.status === "running") || null;
+
   return (
     <div>
-      <Title level={4} style={{ marginTop: 0 }}>Creating</Title>
-      <Paragraph>Set the template, then run it. Packer starts its own QEMU and types the boot command on that display. This page shows that display and does not send keys. Each change is kept as a screenshot. The disk Packer writes shows up in Dump.</Paragraph>
-      <div style={{ display: "grid", gridTemplateColumns: "240px minmax(0, 1fr)", gap: 16, alignItems: "start" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
         <div>
-          {runs.length ? (
-            <Card title="Packs" size="small" style={{ marginBottom: 16 }}>
-              <List
-                dataSource={runs}
-                renderItem={(item) => (
-                  <List.Item
-                    style={{ cursor: "pointer", background: runId === item.id ? "#e6f4ff" : undefined }}
-                    onClick={() => {
-                      pinned.current = true;
-                      setPickedBuild(null);
-                      setRunId(item.id);
-                    }}
-                  >
-                    <List.Item.Meta title={item.name} description={item.status === "running" ? "packing" : item.status} />
-                  </List.Item>
-                )}
-              />
-            </Card>
-          ) : null}
-          <Card title="Templates" size="small">
+          <Space align="center" size={8}>
+            <Title level={4} style={{ margin: 0 }}>Installing</Title>
+            {activeRun ? <Tag color="processing">1 active</Tag> : null}
+          </Space>
+          <Paragraph type="secondary" style={{ margin: "2px 0 0" }}>
+            {activeRun
+              ? "Watch the live OS install screen below. Finished images move automatically to Ready."
+              : "Start a new unattended OS install to create a reusable base image."}
+          </Paragraph>
+        </div>
+        {activeRun ? (
+          <Tooltip title="Wait for the current install to finish or cancel it first">
+            <Button icon={<PlusOutlined />} disabled>New Install</Button>
+          </Tooltip>
+        ) : null}
+      </div>
+
+      {activeRun ? (
+        <PackRun
+          run={activeRun}
+          onRefresh={onRefresh}
+          onOpenImages={onOpenReady}
+        />
+      ) : (
+        <InstallForm
+          isos={isos}
+          options={options}
+          runs={runs}
+          seed={seed}
+          onSeedConsumed={onSeedConsumed}
+          onStarted={() => onRefresh()}
+          onOpenReady={onOpenReady}
+        />
+      )}
+    </div>
+  );
+}
+
+function FailureDetail({ item, options, isos, busyId, onRetry, onRemove }) {
+  const shots = Array.isArray(item.shots) ? item.shots : [];
+  const log = Array.isArray(item.log) ? item.log : [];
+  const cleanedLog = useMemo(() => log.map(cleanLine).join("\n"), [log]);
+  const [selectedShotId, setSelectedShotId] = useState(null);
+
+  useEffect(() => {
+    setSelectedShotId(shots.length ? shots[shots.length - 1].id : null);
+  }, [item.key, shots.length]);
+
+  const activeShot = shots.find((s) => s.id === selectedShotId) || (shots.length ? shots[shots.length - 1] : null);
+  const errorSummary = item.live ? extractErrorSummary(item.run) : (
+    item.status === "cancelled"
+      ? "Install was cancelled before VirtHouse restarted."
+      : "Install failed before VirtHouse restarted. Detailed logs and screenshots are only kept during the session."
+  );
+  const duration = item.live ? runDurationText(item.run) : "";
+  const templateOption = item.template ? options.find((o) => o.id === item.template) : null;
+  const isCancelled = item.status === "cancelled";
+
+  return (
+    <Card
+      size="small"
+      style={{ borderRadius: 8 }}
+      title={(
+        <Space wrap size={8}>
+          <Text strong style={{ fontSize: 15 }}>{item.name}</Text>
+          <Tag color={isCancelled ? "default" : "error"}>
+            {isCancelled ? "Cancelled" : "Failed"}
+          </Tag>
+          {templateOption ? <Tag bordered={false}>{templateOption.title}</Tag> : null}
+          {item.iso ? <Tag bordered={false}>{item.iso}</Tag> : null}
+        </Space>
+      )}
+      extra={(
+        <Space size={8}>
+          <Button
+            type="primary"
+            size="small"
+            icon={<RedoOutlined />}
+            onClick={() => onRetry(item)}
+          >
+            Retry
+          </Button>
+          <Popconfirm
+            title="Remove this failed install?"
+            description="Removes the record and cleans up any leftover work directory."
+            okText="Remove"
+            okButtonProps={{ danger: true }}
+            cancelText="Keep"
+            onConfirm={() => onRemove(item)}
+          >
+            <Button
+              danger
+              size="small"
+              icon={<DeleteOutlined />}
+              loading={busyId === item.key}
+            >
+              Remove
+            </Button>
+          </Popconfirm>
+        </Space>
+      )}
+    >
+      <Space wrap size={16} style={{ marginBottom: 12 }}>
+        {item.finishedAt ? (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {isCancelled ? "Cancelled" : "Failed"} {formatTimestamp(item.finishedAt)}
+          </Text>
+        ) : null}
+        {duration ? (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Ran for {duration}
+          </Text>
+        ) : null}
+        {!item.live ? (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Recorded before last service restart
+          </Text>
+        ) : null}
+      </Space>
+
+      <Alert
+        type={isCancelled ? "warning" : "error"}
+        showIcon
+        icon={<WarningOutlined />}
+        style={{ marginBottom: 16 }}
+        message={isCancelled ? "Install cancelled" : "Error summary"}
+        description={(
+          <pre
+            style={{
+              margin: "4px 0 0",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              font: "12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace",
+            }}
+          >
+            {errorSummary}
+          </pre>
+        )}
+      />
+
+      {item.live ? (
+        <div style={{ marginBottom: 16 }}>
+          <Text strong style={{ display: "block", marginBottom: 8 }}>
+            Last screen capture {shots.length ? "(" + shots.length + " screenshots)" : ""}
+          </Text>
+          {activeShot ? (
+            <div>
+              <div
+                style={{
+                  background: "#111",
+                  borderRadius: 6,
+                  overflow: "hidden",
+                  marginBottom: 10,
+                  border: "1px solid #222",
+                  textAlign: "center",
+                }}
+              >
+                <img
+                  alt="Failure screenshot"
+                  src={"/api/v1/builds/" + item.run.id + "/screen/" + activeShot.id + ".png"}
+                  style={{ display: "block", width: "100%", maxHeight: 420, objectFit: "contain", margin: "0 auto" }}
+                />
+                <div style={{ padding: "6px 10px", background: "#1b1d21", textAlign: "left" }}>
+                  <Text style={{ color: "#bbb", fontSize: 12 }}>
+                    {clockLabel(activeShot.at)}{activeShot.label ? " · " + activeShot.label : ""}
+                  </Text>
+                </div>
+              </div>
+              {shots.length > 1 ? (
+                <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 4 }}>
+                  {shots.map((shot, idx) => {
+                    const active = shot.id === activeShot.id;
+                    return (
+                      <button
+                        key={shot.id}
+                        type="button"
+                        onClick={() => setSelectedShotId(shot.id)}
+                        style={{
+                          flex: "0 0 116px",
+                          padding: 4,
+                          borderRadius: 6,
+                          cursor: "pointer",
+                          border: active ? "2px solid #e08a1e" : "1px solid #e0e0e0",
+                          background: active ? "#fff4e6" : "#fff",
+                          textAlign: "left",
+                        }}
+                      >
+                        <img
+                          alt={"Shot " + (idx + 1)}
+                          src={"/api/v1/builds/" + item.run.id + "/screen/" + shot.id + ".png"}
+                          style={{ display: "block", width: "100%", height: 64, objectFit: "cover", background: "#111", borderRadius: 3 }}
+                        />
+                        <Text type="secondary" style={{ fontSize: 11, display: "block", marginTop: 3 }}>
+                          #{idx + 1} · {clockLabel(shot.at)}
+                        </Text>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <Text type="secondary">No screenshots were captured before this install stopped.</Text>
+          )}
+        </div>
+      ) : null}
+
+      {item.live ? (
+        <Collapse
+          items={[{
+            key: "log",
+            label: "Full Packer log (" + log.length + " lines)",
+            extra: <CopyButton text={cleanedLog} />,
+            children: (
+              <pre
+                style={{
+                  margin: 0,
+                  padding: 12,
+                  background: "#1b1d21",
+                  color: "#e6e8ec",
+                  overflow: "auto",
+                  maxHeight: 360,
+                  borderRadius: 6,
+                  font: "12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace",
+                }}
+              >
+                {cleanedLog || "No log output captured."}
+              </pre>
+            ),
+          }]}
+        />
+      ) : null}
+    </Card>
+  );
+}
+
+function FailureView({ runs, catalog, options, isos, onRetry, onRefresh, onOpenInstalling }) {
+  const [selectedKey, setSelectedKey] = useState(null);
+  const [busyId, setBusyId] = useState("");
+  const [note, setNote] = useState("");
+
+  const items = useMemo(() => {
+    const liveFailed = runs
+      .filter((r) => r.status === "failed" || r.status === "cancelled")
+      .map((run) => ({
+        key: "run:" + run.id,
+        live: true,
+        run,
+        id: run.id,
+        name: run.name,
+        status: run.status,
+        iso: run.iso || "",
+        template: run.template || "",
+        finishedAt: run.finished_at || run.started_at || "",
+        shots: run.shots || [],
+        log: run.log || [],
+      }));
+    const liveNames = new Set(runs.map((r) => r.name));
+    const historical = (Array.isArray(catalog.builds) ? catalog.builds : [])
+      .filter((b) => (b.status === "failed" || b.status === "cancelled") && !liveNames.has(b.name))
+      .slice()
+      .reverse()
+      .map((b) => ({
+        key: "hist:" + b.name,
+        live: false,
+        run: null,
+        id: null,
+        name: b.name,
+        status: b.status,
+        iso: "",
+        template: "",
+        finishedAt: "",
+        shots: [],
+        log: [],
+      }));
+    return [...liveFailed, ...historical];
+  }, [runs, catalog.builds]);
+
+  useEffect(() => {
+    if (!items.length) {
+      setSelectedKey(null);
+      return;
+    }
+    if (!selectedKey || !items.some((i) => i.key === selectedKey)) {
+      setSelectedKey(items[0].key);
+    }
+  }, [items, selectedKey]);
+
+  const selected = items.find((i) => i.key === selectedKey) || items[0] || null;
+
+  async function removeItem(item) {
+    setBusyId(item.key);
+    setNote("");
+    try {
+      const url = item.live
+        ? "/api/v1/builds/" + encodeURIComponent(item.id)
+        : "/api/v1/images/builds/" + encodeURIComponent(item.name);
+      const response = await fetch(url, { method: "DELETE" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        setNote(typeof body.detail === "string" ? body.detail : "Could not remove failed install.");
+        return;
+      }
+      onRefresh();
+    } catch (_err) {
+      setNote("Could not remove failed install.");
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  function handleRetry(item) {
+    // Infer template/iso if missing from historical record
+    let template = item.template;
+    let iso = item.iso;
+    if (!template) {
+      const matchOpt = options.find((o) => o.default_name === item.name);
+      if (matchOpt) template = matchOpt.id;
+    }
+    if (!iso && template) {
+      const matchIso = isos.find((x) => x.recipe_id === template);
+      if (matchIso) iso = matchIso.name;
+    }
+    onRetry({ name: item.name, iso, template, overwrite: true, reason: "retry" });
+  }
+
+  return (
+    <div>
+      <div style={{ marginBottom: 16 }}>
+        <Space align="center" size={8}>
+          <Title level={4} style={{ margin: 0 }}>Failure</Title>
+          {items.length ? <Tag color="error">{items.length}</Tag> : null}
+        </Space>
+        <Paragraph type="secondary" style={{ margin: "2px 0 0" }}>
+          Inspect why an OS install failed, check its last screen capture, retry with one click, or clean up.
+        </Paragraph>
+      </div>
+
+      {note ? <Alert type="error" showIcon closable onClose={() => setNote("")} style={{ marginBottom: 12 }} message={note} /> : null}
+
+      {!items.length ? (
+        <Card style={{ borderRadius: 8, textAlign: "center", padding: "24px 0" }}>
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={<span>No failed installs — all clear.</span>}
+          >
+            <Button onClick={onOpenInstalling}>Start an OS install</Button>
+          </Empty>
+        </Card>
+      ) : items.length === 1 && selected ? (
+        <FailureDetail
+          item={selected}
+          options={options}
+          isos={isos}
+          busyId={busyId}
+          onRetry={handleRetry}
+          onRemove={removeItem}
+        />
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "280px minmax(0, 1fr)", gap: 16, alignItems: "start" }}>
+          <Card size="small" bodyStyle={{ padding: 8 }} style={{ borderRadius: 8 }}>
             <List
-              dataSource={[{ id: "", name: "New template" }, ...drafts, ...catalog.builds.filter((item) => !finishedBuild(item)).map((item) => ({ ...item, recorded: true }))]}
+              dataSource={items}
               renderItem={(item) => {
-                const active = !runId && (item.recorded ? pickedBuild === item.name : item.id ? selectedId === item.id && !pickedBuild : !selectedId && !pickedBuild);
+                const active = selected && selected.key === item.key;
+                const isCancelled = item.status === "cancelled";
                 return (
                   <List.Item
-                    style={{ cursor: "pointer", background: active ? "#e6f4ff" : undefined }}
-                    onClick={() => {
-                      pinned.current = true;
-                      setRunId(null);
-                      setRunNote("");
-                      if (item.recorded) {
-                        setPickedBuild(item.name);
-                        return;
-                      }
-                      setPickedBuild(null);
-                      if (!item.id) {
-                        setSelectedId(null);
-                        setDraft(blankDraft());
-                        return;
-                      }
-                      setSelectedId(item.id);
-                      setDraft(drafts.find((entry) => entry.id === item.id) || blankDraft());
+                    onClick={() => setSelectedKey(item.key)}
+                    style={{
+                      cursor: "pointer",
+                      padding: "10px 10px",
+                      borderRadius: 6,
+                      borderBottom: "none",
+                      marginBottom: 4,
+                      background: active ? "#fff4e6" : undefined,
+                      border: active ? "1px solid #e08a1e" : "1px solid transparent",
                     }}
                   >
-                    <List.Item.Meta title={item.name || "Untitled"} description={item.recorded ? item.status : null} />
+                    <div style={{ width: "100%" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <Text strong ellipsis>{item.name}</Text>
+                        <Tag color={isCancelled ? "default" : "error"} style={{ marginInlineEnd: 0 }}>
+                          {isCancelled ? "Cancelled" : "Failed"}
+                        </Tag>
+                      </div>
+                      <Text type="secondary" style={{ fontSize: 11, display: "block", marginTop: 2 }}>
+                        {item.finishedAt ? formatTimestamp(item.finishedAt) : "Before restart"}
+                      </Text>
+                    </div>
                   </List.Item>
                 );
               }}
             />
           </Card>
+          {selected ? (
+            <FailureDetail
+              item={selected}
+              options={options}
+              isos={isos}
+              busyId={busyId}
+              onRetry={handleRetry}
+              onRemove={removeItem}
+            />
+          ) : null}
         </div>
-        <Card title={run ? run.name : recorded ? recorded.name : (draft.name.trim() || "New template")} size="small">
-          {run ? (
-            <PackRun run={run} onRefresh={() => setRunTick((value) => value + 1)} />
-          ) : recorded ? (
-            <>
-              <Descriptions column={1} size="small" items={[{ key: "status", label: "Status", children: recorded.status }]} />
-              <Paragraph type="secondary">images.yaml only records the name and status. The Packer template for this build is not stored.</Paragraph>
-            </>
-          ) : (
-            <Form layout="horizontal" labelCol={{ flex: "168px" }} wrapperCol={{ flex: "1 1 280px" }} labelWrap>
-              <Paragraph>Packer installs from the ISO, then writes one qcow2. Run starts that QEMU and opens its display on this page. It is not listed under Machines.</Paragraph>
-              <Space wrap style={{ marginBottom: 12 }} align="center">
-                <Select
-                  style={{ minWidth: 220 }}
-                  placeholder="Packer template"
-                  value={templateId}
-                  allowClear
-                  options={packerTemplates.map((item) => ({ value: item.id, label: item.title || item.id }))}
-                  onChange={async (value) => {
-                    setTemplateId(value);
-                    if (!value) return;
-                    let template = packerTemplates.find((item) => item.id === value);
-                    try {
-                      const response = await fetch(`/api/v1/packer/templates/${encodeURIComponent(value)}`);
-                      if (response.ok) template = await response.json();
-                    } catch (_err) {
-                      // Fall back to the in-memory template list.
-                    }
-                    if (!template) return;
-                    const nextDraft = applyPackerTemplate(template, {
-                      iso: draft.iso,
-                      iso_checksum: draft.iso_checksum,
-                      id: draft.id,
-                    });
-                    setSelectedId(nextDraft.id);
-                    setDraft(nextDraft);
-                    setRunId(null);
-                    setPickedBuild(null);
-                    setRunNote("");
-                  }}
-                />
-                <Button
-                  onClick={() => {
-                    if (!draft.name.trim()) return;
-                    const next = drafts.some((item) => item.id === draft.id)
-                      ? drafts.map((item) => (item.id === draft.id ? draft : item))
-                      : [...drafts, draft];
-                    persist(next, draft.id);
-                  }}
-                >
-                  Save
-                </Button>
-                <Button type="primary" disabled={Boolean(gaps.length) || packing} loading={starting} onClick={runPack}>Run</Button>
-                {drafts.some((item) => item.id === draft.id) ? (
-                  <Button
-                    danger
-                    onClick={() => {
-                      persist(drafts.filter((item) => item.id !== draft.id));
-                      setSelectedId(null);
-                      setDraft(blankDraft());
-                    }}
-                  >
-                    Delete
-                  </Button>
-                ) : null}
-                {packing ? <Text type="secondary">A pack is already running.</Text> : null}
-              </Space>
-              {runNote ? <Alert type="error" showIcon style={{ marginBottom: 12 }} message={runNote} /> : null}
-              {gaps.length ? <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={`Packer still needs ${gaps.join(", ")}.`} /> : null}
-              <Title level={5}>Source</Title>
-              <Paragraph type="secondary">iso_url and iso_checksum are required. format stays qcow2 and accelerator stays kvm. output_directory must be empty or absent when Packer starts.</Paragraph>
-              {field("name", "Recorded in images.yaml when a build exists. This draft stays in the browser until then.", <Input value={draft.name} onChange={(event) => update({ name: event.target.value })} />)}
-              {field("output_directory", null, <Input readOnly value={workDirectory(config, draft.name)} />)}
-              {field("iso_url", "Chosen from the ISO directory. Checksum and firmware come from that disc when this template has not set them.", (
-                <Select
-                  value={draft.iso || undefined}
-                  placeholder="Select an ISO"
-                  onChange={chooseIso}
-                  options={shelf.isos.map((item) => {
-                    const media = mediaOf(item);
-                    return { value: item.name, label: media.title && media.title !== item.name ? media.title : item.name };
-                  })}
-                />
-              ))}
-              {field("iso_checksum", "Required. sha256: and the digest, or file: and a checksum file.", <Input value={draft.iso_checksum} onChange={(event) => update({ iso_checksum: event.target.value })} />)}
-              {field("vm_name", "Packer does not add a file extension. Include .qcow2.", <Input value={draft.vm_name} onChange={(event) => update({ vm_name: event.target.value })} />)}
-              {field("disk_size", "Packer's own default is 40960M.", <Input value={draft.disk_size} onChange={(event) => update({ disk_size: event.target.value })} />)}
-              {field("machine_type", "Packer's own default is pc.", <Input value={draft.machine_type} onChange={(event) => update({ machine_type: event.target.value })} />)}
-              {field("cpus", null, <Input value={draft.cpus} onChange={(event) => update({ cpus: event.target.value })} />)}
-              {field("memory", "Megabytes.", <Input value={draft.memory} onChange={(event) => update({ memory: event.target.value })} />)}
-              {field("firmware", null, (
-                <Select
-                  value={draft.firmware}
-                  onChange={(value) => update({ firmware: value })}
-                  options={[{ value: "bios", label: "BIOS" }, { value: "uefi", label: "UEFI" }]}
-                />
-              ))}
-              {draft.firmware === "uefi" ? field("efi_firmware_code", "Host path to OVMF_CODE. Required when efi_boot is true.", <Input value={draft.efi_code} onChange={(event) => update({ efi_code: event.target.value })} />) : null}
-              {draft.firmware === "uefi" ? field("efi_firmware_vars", null, <Input value={draft.efi_vars} onChange={(event) => update({ efi_vars: event.target.value })} />) : null}
-              <Descriptions
-                size="small"
-                column={1}
-                items={[
-                  { key: "plugin", label: "Plugin", children: "github.com/hashicorp/qemu" },
-                  { key: "format", label: "format", children: "qcow2" },
-                  { key: "accel", label: "accelerator", children: "kvm" },
-                  { key: "disk", label: "disk_interface", children: "virtio" },
-                  { key: "net", label: "net_device", children: "virtio-net" },
-                  { key: "head", label: "headless", children: "true" },
-                ]}
-              />
-              <Title level={5}>Boot</Title>
-              <Paragraph type="secondary">boot_command is what Packer types on the temporary console. http_content is the installer seed. The boot command has to point the installer at {"{{ .HTTPIP }}:{{ .HTTPPort }}"}.</Paragraph>
-              {field("boot_wait", null, <Input value={draft.boot_wait} onChange={(event) => update({ boot_wait: event.target.value })} />)}
-              {field("boot_command", "One line per command. Packer sends these over VNC.", <TextArea autoSize={{ minRows: 3 }} value={draft.boot_command} onChange={(event) => update({ boot_command: event.target.value })} />)}
-              {field("/user-data", "Ubuntu autoinstall or a kickstart file. Served as http_content.", <TextArea autoSize={{ minRows: 3 }} value={draft.user_data} onChange={(event) => update({ user_data: event.target.value })} />)}
-              {field("/meta-data", null, <TextArea autoSize={{ minRows: 2 }} value={draft.meta_data} onChange={(event) => update({ meta_data: event.target.value })} />)}
-              <Title level={5}>Communicator</Title>
-              <Paragraph type="secondary">Packer connects after install and runs provisioners. ssh_username is required for SSH. winrm_username is required for WinRM. none means no provisioners.</Paragraph>
-              {field("communicator", null, (
-                <Select
-                  value={draft.communicator}
-                  onChange={(value) => update({ communicator: value })}
-                  options={["ssh", "winrm", "none"].map((value) => ({ value, label: value }))}
-                />
-              ))}
-              {draft.communicator !== "none" ? field(draft.communicator === "winrm" ? "winrm_username" : "ssh_username", null, <Input value={draft.username} onChange={(event) => update({ username: event.target.value })} />) : null}
-              {draft.communicator !== "none" ? field(draft.communicator === "winrm" ? "winrm_password" : "ssh_password", null, <Input value={draft.password} onChange={(event) => update({ password: event.target.value })} />) : null}
-              {draft.communicator !== "none" ? field(draft.communicator === "winrm" ? "winrm_timeout" : "ssh_timeout", "Packer's SSH default is 5m.", <Input value={draft.timeout} onChange={(event) => update({ timeout: event.target.value })} />) : null}
-              <Title level={5}>Shutdown</Title>
-              <Paragraph type="secondary">An empty shutdown_command makes Packer power the guest off. shutdown_timeout defaults to 5m.</Paragraph>
-              {field("shutdown_command", null, <Input value={draft.shutdown_command} onChange={(event) => update({ shutdown_command: event.target.value })} />)}
-              {field("shutdown_timeout", null, <Input value={draft.shutdown_timeout} onChange={(event) => update({ shutdown_timeout: event.target.value })} />)}
-              <Title level={5}>Provisioners</Title>
-              {draft.provisioners.length === 0 ? <Paragraph type="secondary">No provisioners. Packer shuts the guest down after the communicator connects.</Paragraph> : null}
-              {draft.provisioners.map((item, index) => (
-                <Card key={index} size="small" style={{ marginBottom: 8 }} title={item.type === "file" ? "file" : "shell"} extra={<Button type="link" danger onClick={() => update({ provisioners: draft.provisioners.filter((_, at) => at !== index) })}>Remove</Button>}>
-                  {item.type === "file" ? (
-                    <>
-                      {field("source", null, <Input value={item.source || ""} onChange={(event) => update({ provisioners: draft.provisioners.map((entry, at) => at === index ? { ...entry, source: event.target.value } : entry) })} />)}
-                      {field("destination", null, <Input value={item.destination || ""} onChange={(event) => update({ provisioners: draft.provisioners.map((entry, at) => at === index ? { ...entry, destination: event.target.value } : entry) })} />)}
-                    </>
-                  ) : field("inline", "One shell command per line. Runs over SSH before shutdown.", <TextArea autoSize={{ minRows: 3 }} value={item.script || ""} onChange={(event) => update({ provisioners: draft.provisioners.map((entry, at) => at === index ? { ...entry, script: event.target.value } : entry) })} />)}
-                </Card>
-              ))}
-              <Space style={{ marginBottom: 16 }}>
-                <Button onClick={() => update({ provisioners: [...draft.provisioners, { type: "shell", script: "" }] })}>Add shell</Button>
-                <Button onClick={() => update({ provisioners: [...draft.provisioners, { type: "file", source: "", destination: "" }] })}>Add file</Button>
-              </Space>
-              <Title level={5}>Template</Title>
-              <Paragraph type="secondary">This is the file Run hands to Packer. The display Packer drives is shown with the pack, not in this template.</Paragraph>
-              <pre style={{ margin: 0, padding: 12, background: "#1e1e1e", color: "#e8e8e8", overflow: "auto", maxHeight: 320, font: "12px/1.45 ui-monospace, monospace" }}>{hcl}</pre>
-            </Form>
-          )}
-        </Card>
-      </div>
+      )}
     </div>
+  );
+}
+
+function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebuild, onRefresh, onOpenInstalling }) {
+  const images = useMemo(
+    () => (Array.isArray(catalog.images) ? catalog.images : []).filter((img) => img.status === "usable"),
+    [catalog.images],
+  );
+  const [launchTarget, setLaunchTarget] = useState(null);
+  const [vmName, setVmName] = useState("");
+  const [cpus, setCpus] = useState(4);
+  const [memoryMb, setMemoryMb] = useState(4096);
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState("");
+  const [deletingName, setDeletingName] = useState("");
+  const [note, setNote] = useState("");
+  const [inspectRun, setInspectRun] = useState(null);
+
+  const maxCpus = host && host.cpu_count ? Math.max(1, host.cpu_count) : 16;
+
+  function openLaunchModal(img) {
+    const isWin = /win/i.test(img.name) || /win/i.test(img.file);
+    const defaultCpus = Math.min(isWin ? 6 : 4, maxCpus);
+    setLaunchTarget(img);
+    setVmName(img.name.replace(/-q35$/, ""));
+    setCpus(defaultCpus);
+    setMemoryMb(isWin ? 8192 : 4096);
+    setLaunchError("");
+  }
+
+  async function confirmLaunch() {
+    if (!launchTarget || launching) return;
+    const trimmed = vmName.trim();
+    if (!trimmed) {
+      setLaunchError("Enter a VM name.");
+      return;
+    }
+    setLaunching(true);
+    setLaunchError("");
+    try {
+      const err = await onLaunchVm({
+        name: trimmed,
+        base_image: launchTarget.file,
+        cpus,
+        memory_mb: memoryMb,
+        extra_qemu_args: ["-cpu", "host"],
+      });
+      if (err) {
+        setLaunchError(err);
+        return;
+      }
+      setLaunchTarget(null);
+    } finally {
+      setLaunching(false);
+    }
+  }
+
+  async function handleDelete(img) {
+    setDeletingName(img.name);
+    setNote("");
+    try {
+      const response = await fetch("/api/v1/images/" + encodeURIComponent(img.name), { method: "DELETE" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        setNote(typeof body.detail === "string" ? body.detail : "Could not delete image.");
+        return;
+      }
+      onRefresh();
+    } catch (_err) {
+      setNote("Could not delete image.");
+    } finally {
+      setDeletingName("");
+    }
+  }
+
+  function handleRebuild(img) {
+    const matchedRun = runs.find((r) => r.name === img.name) || null;
+    let template = matchedRun ? matchedRun.template : "";
+    let iso = matchedRun ? matchedRun.iso : "";
+    if (!template) {
+      const matchOpt = options.find((o) => o.default_name === img.name);
+      if (matchOpt) template = matchOpt.id;
+    }
+    if (!iso && template) {
+      const matchIso = isos.find((x) => x.recipe_id === template);
+      if (matchIso) iso = matchIso.name;
+    }
+    onRebuild({ name: img.name, iso, template, overwrite: true, reason: "rebuild" });
+  }
+
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
+        <div>
+          <Space align="center" size={8}>
+            <Title level={4} style={{ margin: 0 }}>Ready</Title>
+            {images.length ? <Tag color="success">{images.length}</Tag> : null}
+          </Space>
+          <Paragraph type="secondary" style={{ margin: "2px 0 0" }}>
+            Usable base images ready to launch as virtual machines.
+          </Paragraph>
+        </div>
+        <Button type="primary" icon={<PlusOutlined />} onClick={onOpenInstalling}>
+          Install OS
+        </Button>
+      </div>
+
+      {note ? <Alert type="error" showIcon closable onClose={() => setNote("")} style={{ marginBottom: 12 }} message={note} /> : null}
+
+      {!images.length ? (
+        <Card style={{ borderRadius: 8, textAlign: "center", padding: "24px 0" }}>
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="No ready base images yet."
+          >
+            <Button type="primary" icon={<PlusOutlined />} onClick={onOpenInstalling}>
+              Install your first OS
+            </Button>
+          </Empty>
+        </Card>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 16 }}>
+          {images.map((img) => {
+            const activeUsers = (Array.isArray(vms) ? vms : []).filter(
+              (vm) => ACTIVE_VM_STATES.has(vm.status) && vm.base_image === img.file,
+            );
+            const inUse = activeUsers.length > 0;
+            const matchedRun = runs.find((r) => r.name === img.name && r.status === "done") || null;
+
+            return (
+              <Card
+                key={img.name}
+                size="small"
+                style={{ borderRadius: 8, display: "flex", flexDirection: "column" }}
+                bodyStyle={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 14 }}
+                title={(
+                  <Space size={8} wrap>
+                    <CheckCircleOutlined style={{ color: "#389e0d" }} />
+                    <Text strong>{img.name}</Text>
+                  </Space>
+                )}
+                extra={(
+                  <Space size={4}>
+                    {inUse ? (
+                      <Tag color="processing">In use ({activeUsers.length})</Tag>
+                    ) : (
+                      <Tag color="success">Ready</Tag>
+                    )}
+                  </Space>
+                )}
+              >
+                <div style={{ display: "grid", gridTemplateColumns: "92px minmax(0, 1fr)", rowGap: 6, columnGap: 8, fontSize: 13 }}>
+                  <Text type="secondary">Disk file</Text>
+                  <Text code ellipsis={{ tooltip: img.file }}>{img.file}</Text>
+                  <Text type="secondary">Size on disk</Text>
+                  <Text>{imageSize(img.bytes)}</Text>
+                  <Text type="secondary">Updated</Text>
+                  <Text>{formatTimestamp(img.modified_at)}</Text>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, paddingTop: 10, borderTop: "1px solid #f0f0f0" }}>
+                  <Space size={8} wrap>
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<PlayCircleOutlined />}
+                      onClick={() => openLaunchModal(img)}
+                    >
+                      Launch VM
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<RedoOutlined />}
+                      onClick={() => handleRebuild(img)}
+                    >
+                      Rebuild
+                    </Button>
+                    {matchedRun ? (
+                      <Tooltip title="View screenshots and log from when this image was built">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<FileTextOutlined />}
+                          onClick={() => setInspectRun(matchedRun)}
+                        />
+                      </Tooltip>
+                    ) : null}
+                  </Space>
+
+                  {inUse ? (
+                    <Tooltip title={"In use by " + activeUsers.map((v) => v.name).join(", ") + ". Stop the VM before deleting."}>
+                      <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled />
+                    </Tooltip>
+                  ) : (
+                    <Popconfirm
+                      title={"Delete base image \"" + img.name + "\"?"}
+                      description={"This deletes " + img.file + " from disk and cannot be undone."}
+                      okText="Delete"
+                      okButtonProps={{ danger: true }}
+                      cancelText="Cancel"
+                      onConfirm={() => handleDelete(img)}
+                    >
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        loading={deletingName === img.name}
+                      />
+                    </Popconfirm>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <Modal
+        open={Boolean(launchTarget)}
+        title={launchTarget ? "Launch VM from " + launchTarget.name : "Launch VM"}
+        okText="Launch VM"
+        confirmLoading={launching}
+        onOk={confirmLaunch}
+        onCancel={() => !launching && setLaunchTarget(null)}
+      >
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          {launchError ? <Alert type="error" showIcon message={launchError} /> : null}
+          <div>
+            <Text>Base image</Text>
+            <div style={{ marginTop: 4 }}>
+              <Text code>{launchTarget ? launchTarget.file : ""}</Text>
+            </div>
+          </div>
+          <div>
+            <Text>VM name</Text>
+            <Input
+              value={vmName}
+              onChange={(e) => setVmName(e.target.value)}
+              placeholder="e.g. win11-dev"
+              style={{ marginTop: 4 }}
+              onPressEnter={confirmLaunch}
+            />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <div>
+              <Text>CPUs</Text>
+              <InputNumber
+                min={1}
+                max={maxCpus}
+                value={cpus}
+                onChange={(v) => setCpus(v || 2)}
+                style={{ width: "100%", marginTop: 4 }}
+              />
+            </div>
+            <div>
+              <Text>Memory (MB)</Text>
+              <InputNumber
+                min={1024}
+                step={1024}
+                value={memoryMb}
+                onChange={(v) => setMemoryMb(v || 4096)}
+                style={{ width: "100%", marginTop: 4 }}
+              />
+            </div>
+          </div>
+        </Space>
+      </Modal>
+
+      <Modal
+        open={Boolean(inspectRun)}
+        title={inspectRun ? "Build details · " + inspectRun.name : ""}
+        footer={null}
+        width={960}
+        onCancel={() => setInspectRun(null)}
+      >
+        {inspectRun ? (
+          <PackRun run={inspectRun} onRefresh={onRefresh} />
+        ) : null}
+      </Modal>
+    </div>
+  );
+}
+
+export default function Builder({
+  section,
+  catalog,
+  shelf,
+  runs,
+  vms,
+  host,
+  seed,
+  onOpen,
+  onSeed,
+  onRefresh,
+  onSeedConsumed,
+  onLaunchVm,
+}) {
+  const [options, setOptions] = useState([]);
+  const isos = Array.isArray(shelf.isos) ? shelf.isos : [];
+
+  useEffect(() => {
+    let stop = false;
+    fetch("/api/v1/isos/os-options")
+      .then((response) => (response.ok ? response.json() : []))
+      .then((body) => {
+        if (!stop && Array.isArray(body)) setOptions(body);
+      })
+      .catch(() => {});
+    return () => {
+      stop = true;
+    };
+  }, [shelf.isos.length]);
+
+  function openWithSeed(nextSeed) {
+    onSeed?.(nextSeed);
+    onOpen?.("builder-installing");
+  }
+
+  if (section === "failure") {
+    return (
+      <FailureView
+        runs={runs}
+        catalog={catalog}
+        options={options}
+        isos={isos}
+        onRetry={openWithSeed}
+        onRefresh={onRefresh}
+        onOpenInstalling={() => onOpen?.("builder-installing")}
+      />
+    );
+  }
+
+  if (section === "ready") {
+    return (
+      <ReadyView
+        catalog={catalog}
+        runs={runs}
+        vms={vms}
+        host={host}
+        options={options}
+        isos={isos}
+        onLaunchVm={onLaunchVm}
+        onRebuild={openWithSeed}
+        onRefresh={onRefresh}
+        onOpenInstalling={() => onOpen?.("builder-installing")}
+      />
+    );
+  }
+
+  return (
+    <InstallingView
+      isos={isos}
+      options={options}
+      runs={runs}
+      seed={seed}
+      onSeedConsumed={onSeedConsumed}
+      onRefresh={onRefresh}
+      onOpenReady={() => onOpen?.("builder-ready")}
+    />
   );
 }

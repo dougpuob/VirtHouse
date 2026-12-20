@@ -1,22 +1,16 @@
 import { useState } from "react";
-import { Alert, Button, Card, Checkbox, Descriptions, Input, List, Select, Space, Table, Typography } from "antd";
-import { checksumReady, commitIso, formatBytes, isoRecords, mediaOf } from "./iso.js";
-import { applyPackerTemplate, blankDraft, isoPath, matchPackerTemplate } from "./packer.js";
+import { Button, Card, Checkbox, Descriptions, Input, List, Space, Table, Typography } from "antd";
+import { formatBytes, mediaOf } from "./iso.js";
+import { isoPath } from "./packer.js";
 import { defaultPassName, ensurePassDesigns, guestAttach, savePass, slotOk, usbPlace } from "./pass.js";
 
 const { Paragraph, Text, Title } = Typography;
 
-export default function Resource({ mode, config, shelf, packerTemplates = [], onOpen, onTemplate }) {
-  const [savedIso, setSavedIso] = useState(isoRecords);
+export default function Resource({ mode, config, shelf, onOpen, onTemplate }) {
   const [selectedIso, setSelectedIso] = useState(shelf.isos[0] ? shelf.isos[0].name : null);
   const [designs, setDesigns] = useState(() => ensurePassDesigns(shelf.devices));
   const iso = shelf.isos.find((item) => item.name === selectedIso) || shelf.isos[0];
-  const media = iso ? mediaOf(iso, savedIso) : null;
-
-  function patchIso(patch) {
-    if (!iso) return;
-    setSavedIso(commitIso(iso.name, patch));
-  }
+  const media = iso ? mediaOf(iso) : null;
 
   if (mode === "resource") {
     const allowed = shelf.devices.filter((device) => designs[device.id] && designs[device.id].allowed).length;
@@ -28,7 +22,7 @@ export default function Resource({ mode, config, shelf, packerTemplates = [], on
           pagination={false}
           rowKey="key"
           dataSource={[
-            { key: "iso", page: "ISO image", count: shelf.isos.length, detail: "Install discs" },
+            { key: "iso", page: "ISO image", count: shelf.isos.length, detail: "Operating system install images" },
             { key: "passthrough", page: "Pass-through device", count: shelf.devices.length, detail: `${allowed} a guest can take` },
           ]}
           columns={[
@@ -45,14 +39,14 @@ export default function Resource({ mode, config, shelf, packerTemplates = [], on
     return (
       <div>
         <Title level={4} style={{ marginTop: 0 }}>ISO image</Title>
-        <Paragraph>Packer boots this disc. The file is iso_url. Checksum and firmware belong to the disc, and a new template in Creating copies them.</Paragraph>
+        <Paragraph>These are the ISO images in the ISO directory. Choose one and install an operating system from it in the Builder.</Paragraph>
         <div style={{ display: "grid", gridTemplateColumns: "280px minmax(0, 1fr)", gap: 16, alignItems: "start" }}>
           <Card title="Library" size="small">
             <List
               dataSource={shelf.isos}
-              locale={{ emptyText: "No discs are in the ISO directory." }}
+              locale={{ emptyText: "No ISO images are in the ISO directory." }}
               renderItem={(item) => {
-                const info = mediaOf(item, savedIso);
+                const info = mediaOf(item);
                 return (
                   <List.Item style={{ cursor: "pointer", background: iso && iso.name === item.name ? "#e6f4ff" : undefined }} onClick={() => setSelectedIso(item.name)}>
                     <List.Item.Meta title={info.title} description={`${item.name} · ${formatBytes(item.bytes)}`} />
@@ -61,73 +55,18 @@ export default function Resource({ mode, config, shelf, packerTemplates = [], on
               }}
             />
           </Card>
-          <Card title="Settings" size="small">
+          <Card title="ISO image" size="small">
             {iso && media ? (
               <Space direction="vertical" style={{ width: "100%" }} size="middle">
-                <div>
-                  <Text type="secondary">Name</Text>
-                  <Input value={media.title} onChange={(event) => patchIso({ title: event.target.value })} />
-                  <Text type="secondary">Library label. The file name is what Packer uses as iso_url.</Text>
-                </div>
                 <Descriptions size="small" column={1} items={[
+                  { key: "title", label: "Title", children: iso.title || media.title },
                   { key: "file", label: "File", children: iso.name },
                   { key: "size", label: "Size", children: formatBytes(iso.bytes) },
-                  { key: "url", label: "iso_url", children: isoPath(config, iso.name) },
-                  ...(media.arch ? [{ key: "arch", label: "Architecture", children: media.arch }] : []),
-                  ...(media.edition ? [{ key: "edition", label: "Edition", children: media.edition }] : []),
+                  { key: "url", label: "Path", children: isoPath(config, iso.name) },
+                  { key: "os", label: "Detected OS", children: iso.recipe_title || "Not detected (choose it in the Builder)" },
                 ]} />
-                <div>
-                  <Text type="secondary">iso_checksum</Text>
-                  <Input
-                    value={media.checksum}
-                    placeholder="sha256:…"
-                    status={checksumReady(media.checksum) ? "" : "warning"}
-                    onChange={(event) => patchIso({ checksum: event.target.value })}
-                  />
-                  {checksumReady(media.checksum) ? null : <Alert style={{ marginTop: 8 }} type="warning" showIcon message="Packer refuses this disc until iso_checksum is sha256:… or file:…" />}
-                </div>
-                <div>
-                  <Text type="secondary">Firmware</Text>
-                  <Select
-                    style={{ width: "100%" }}
-                    value={media.firmware}
-                    onChange={(value) => patchIso({ firmware: value })}
-                    options={[{ value: "bios", label: "BIOS" }, { value: "uefi", label: "UEFI" }]}
-                  />
-                </div>
-                <div>
-                  <Text type="secondary">OS</Text>
-                  <Select
-                    style={{ width: "100%" }}
-                    value={media.os}
-                    onChange={(value) => patchIso({ os: value })}
-                    options={["Ubuntu", "Debian", "Fedora", "Windows", "Other"].map((value) => ({ value, label: value }))}
-                  />
-                  <Text type="secondary">A new template uses ssh for Linux and winrm for Windows.</Text>
-                </div>
-                <Button
-                  type="primary"
-                  onClick={() => {
-                    const matched = matchPackerTemplate(packerTemplates, iso.name);
-                    if (matched) {
-                      onTemplate(applyPackerTemplate(matched, {
-                        iso: iso.name,
-                        iso_checksum: media.checksum,
-                        firmware: media.firmware === "bios" ? "bios" : matched.firmware || media.firmware,
-                      }));
-                      return;
-                    }
-                    const next = blankDraft();
-                    next.iso = iso.name;
-                    next.iso_checksum = media.checksum;
-                    next.firmware = media.firmware;
-                    next.communicator = media.os === "Windows" ? "winrm" : "ssh";
-                    next.name = media.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-                    next.vm_name = `${iso.name.replace(/\.iso$/i, "")}.qcow2`;
-                    onTemplate(next);
-                  }}
-                >
-                  New template
+                <Button type="primary" onClick={() => onTemplate({ iso: iso.name })}>
+                  Install from this ISO
                 </Button>
               </Space>
             ) : <Text type="secondary">Select an ISO file.</Text>}

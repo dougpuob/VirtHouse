@@ -1,0 +1,526 @@
+# Unattended Windows 10/11 with dev tools (full VirtIO drivers, QEMU Guest Agent, Git, Python 3.15, uv, PowerShell 7, OpenSSH). Needs virtio-win.iso in the ISO directory.
+# Autounattend is on both floppy and CD so BIOS and UEFI can find it.
+
+id: windows-11-dev
+title: Windows 10/11 (Dev Tools)
+iso_match: '(?i)(?:^|[^a-z0-9])(?:windows|win)[-_ ]?(?:10|11|server)'
+
+name: windows-dev-q35
+vm_name: windows-dev-q35.qcow2
+disk_size: "81920M"
+machine_type: q35
+# The target disk is attached as SATA (AHCI) by plan.py; see the comment there.
+cpus: "4"
+memory: "4096"
+firmware: uefi
+efi_code: /usr/share/OVMF/OVMF_CODE_4M.fd
+efi_vars: /usr/share/OVMF/OVMF_VARS_4M.fd
+boot_wait: 2s
+boot_key_interval: 50ms
+boot_command: |
+  <spacebar><wait2s><spacebar><wait2s><spacebar><wait2s><spacebar>
+communicator: winrm
+username: virthouse
+password: VirtHouse1!
+timeout: 2h
+shutdown_command: shutdown /s /t 10 /f /d p:4:1 /c Packer_Shutdown
+shutdown_timeout: 10m
+provisioners:
+  - type: powershell
+    script: |
+      # VirtHouse post-install for windows-11-dev: full VirtIO drivers, QEMU Guest Agent,
+      # Git, Python 3.15 (+ python3.exe copy), uv, PowerShell 7 and OpenSSH Server.
+      $ErrorActionPreference = 'Stop'
+      $ProgressPreference = 'SilentlyContinue'
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+      function Update-SessionPath {
+          $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ';'
+      }
+
+      function Install-Msi([string]$Path) {
+          Write-Output "==> msiexec /i $Path"
+          $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList @('/i', ('"' + $Path + '"'), '/qn', '/norestart') -Wait -PassThru
+          if ($p.ExitCode -notin 0, 3010, 1641) {
+              throw "msiexec failed for $Path with exit code $($p.ExitCode)"
+          }
+          Write-Output "    exit code $($p.ExitCode)"
+      }
+
+      # --- 1. VirtIO guest drivers + QEMU Guest Agent from virtio-win.iso ---
+      $letters = 'D', 'E', 'F', 'G', 'H', 'I', 'J'
+      $gt = $null
+      $ga = $null
+      foreach ($l in $letters) {
+          if (-not $gt) {
+              $candidate = $l + ':\virtio-win-gt-x64.msi'
+              if (Test-Path -LiteralPath $candidate) { $gt = $candidate }
+          }
+          if (-not $ga) {
+              $candidate = $l + ':\guest-agent\qemu-ga-x86_64.msi'
+              if (Test-Path -LiteralPath $candidate) { $ga = $candidate }
+          }
+      }
+      if (-not $gt) { throw 'virtio-win-gt-x64.msi not found on drives D: to J: (is virtio-win.iso attached?)' }
+      if (-not $ga) { throw 'guest-agent\qemu-ga-x86_64.msi not found on drives D: to J: (is virtio-win.iso attached?)' }
+      Install-Msi $gt
+      Install-Msi $ga
+      $qemuGa = Get-Service -Name 'QEMU-GA' -ErrorAction SilentlyContinue
+      if ($qemuGa) {
+          Set-Service -Name 'QEMU-GA' -StartupType Automatic
+          if ($qemuGa.Status -ne 'Running') { Start-Service -Name 'QEMU-GA' -ErrorAction SilentlyContinue }
+      }
+
+      # --- 2. Make sure winget is available ---
+      function Get-WingetPath {
+          Update-SessionPath
+          $cmd = Get-Command winget.exe -ErrorAction SilentlyContinue
+          if ($cmd) { return $cmd.Source }
+          $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+          if (Test-Path -LiteralPath $alias) { return $alias }
+          $pkg = Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue |
+              Sort-Object Version -Descending | Select-Object -First 1
+          if ($pkg) {
+              $exe = Join-Path $pkg.InstallLocation 'winget.exe'
+              if (Test-Path -LiteralPath $exe) { return $exe }
+          }
+          return $null
+      }
+      function Test-Winget([string]$Path) {
+          if (-not $Path) { return $false }
+          try { & $Path --version *> $null; return ($LASTEXITCODE -eq 0) } catch { return $false }
+      }
+
+      $winget = Get-WingetPath
+      if (-not (Test-Winget $winget)) {
+          Write-Output '==> winget not ready; registering Microsoft.DesktopAppInstaller'
+          try {
+              Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe
+          } catch {
+              Write-Output "    register failed: $($_.Exception.Message)"
+          }
+          $winget = Get-WingetPath
+      }
+      if (-not (Test-Winget $winget)) {
+          Write-Output '==> downloading Microsoft.DesktopAppInstaller from GitHub microsoft/winget-cli'
+          $dir = Join-Path $env:TEMP 'winget-bootstrap'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/winget-cli/releases/latest' -Headers @{ 'User-Agent' = 'VirtHouse' }
+          $bundle = $release.assets | Where-Object { $_.name -like '*.msixbundle' } | Select-Object -First 1
+          $deps = $release.assets | Where-Object { $_.name -eq 'DesktopAppInstaller_Dependencies.zip' } | Select-Object -First 1
+          if (-not $bundle) { throw 'microsoft/winget-cli latest release has no .msixbundle asset' }
+          $bundlePath = Join-Path $dir $bundle.name
+          Invoke-WebRequest -Uri $bundle.browser_download_url -OutFile $bundlePath -UseBasicParsing
+          $depPaths = @()
+          if ($deps) {
+              $zip = Join-Path $dir $deps.name
+              Invoke-WebRequest -Uri $deps.browser_download_url -OutFile $zip -UseBasicParsing
+              $depDir = Join-Path $dir 'deps'
+              Expand-Archive -LiteralPath $zip -DestinationPath $depDir -Force
+              $depPaths = @(Get-ChildItem -Path $depDir -Recurse -File |
+                  Where-Object { $_.Name -match 'x64' -and $_.Extension -in '.appx', '.msix' } |
+                  ForEach-Object { $_.FullName })
+          }
+          try {
+              if ($depPaths.Count -gt 0) {
+                  Add-AppxPackage -Path $bundlePath -DependencyPath $depPaths
+              } else {
+                  Add-AppxPackage -Path $bundlePath
+              }
+          } catch {
+              Write-Output "    Add-AppxPackage failed: $($_.Exception.Message)"
+          }
+          foreach ($dep in $depPaths) {
+              try { Add-AppxPackage -Path $dep } catch { }
+          }
+          Start-Sleep -Seconds 5
+          $winget = Get-WingetPath
+      }
+      if (-not (Test-Winget $winget)) { throw 'winget.exe is not available after bootstrap' }
+      Write-Output "==> winget $(& $winget --version) at $winget"
+      try { & $winget source update --disable-interactivity *> $null } catch { }
+
+      # --- 3. Install tools with winget (latest versions) ---
+      function Install-WingetPackage([string]$Id) {
+          Write-Output "==> winget install $Id"
+          & $winget install --exact --id $Id --silent --scope machine --accept-package-agreements --accept-source-agreements --disable-interactivity
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+              Write-Output "    --scope machine exit code $code; retrying without --scope"
+              & $winget install --exact --id $Id --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+              $code = $LASTEXITCODE
+          }
+          # -1978335189 = 0x8A15002B: no applicable upgrade (already installed)
+          if ($code -ne 0 -and $code -ne -1978335189) {
+              throw "winget failed to install $Id (exit code $code)"
+          }
+          Update-SessionPath
+      }
+      foreach ($id in 'Git.Git', 'Python.Python.3.15', 'astral-sh.uv', 'Microsoft.PowerShell', 'Microsoft.OpenSSH.Preview') {
+          Install-WingetPackage $id
+      }
+
+      # Python 3.15: add python3.exe next to python.exe
+      Update-SessionPath
+      $python = $null
+      $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
+      if ($pyLauncher) {
+          try {
+              $found = (& $pyLauncher.Source -3.15 -c 'import sys; print(sys.executable)' 2> $null | Select-Object -First 1)
+              if ($LASTEXITCODE -eq 0 -and $found -and (Test-Path -LiteralPath $found.Trim())) { $python = $found.Trim() }
+          } catch { }
+      }
+      if (-not $python) {
+          $candidates = @(
+              'C:\Program Files\Python315\python.exe',
+              (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python315\python.exe'),
+              'C:\Users\virthouse\AppData\Local\Programs\Python\Python315\python.exe'
+          )
+          $python = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      }
+      if (-not $python) {
+          $python = Get-ChildItem -Path 'C:\Program Files', 'C:\Users\*\AppData\Local\Programs\Python', 'C:\Program Files\WindowsApps' -Filter python.exe -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match 'Python315|Python\.3\.15' } | Select-Object -First 1 -ExpandProperty FullName
+      }
+      if (-not $python) { throw 'Python 3.15 python.exe not found after winget install' }
+      $pythonDir = Split-Path -Parent $python
+      Copy-Item -LiteralPath $python -Destination (Join-Path $pythonDir 'python3.exe') -Force
+      Write-Output "==> python3.exe created in $pythonDir"
+      $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+      if (($machinePath -split ';') -notcontains $pythonDir -and ($machinePath -split ';') -notcontains ($pythonDir + '\')) {
+          [Environment]::SetEnvironmentVariable('Path', ($machinePath.TrimEnd(';') + ';' + $pythonDir), 'Machine')
+      }
+      Update-SessionPath
+
+      # --- 4. OpenSSH Server: service, firewall, default shell pwsh ---
+      $sshd = Get-Service -Name sshd -ErrorAction SilentlyContinue
+      if (-not $sshd) {
+          $installScript = 'C:\Program Files\OpenSSH\install-sshd.ps1'
+          if (Test-Path -LiteralPath $installScript) {
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installScript
+          }
+          $sshd = Get-Service -Name sshd -ErrorAction SilentlyContinue
+      }
+      if (-not $sshd) { throw 'sshd service is not registered after installing Microsoft.OpenSSH.Preview' }
+      Set-Service -Name sshd -StartupType Automatic
+      Start-Service -Name sshd
+      $agent = Get-Service -Name ssh-agent -ErrorAction SilentlyContinue
+      if ($agent) { Set-Service -Name ssh-agent -StartupType Automatic }
+
+      $rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
+      if ($rule) {
+          Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -Enabled True -Direction Inbound -Action Allow -Profile Any -Protocol TCP -LocalPort 22
+      } else {
+          New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH SSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -Profile Any | Out-Null
+      }
+
+      $pwshPath = 'C:\Program Files\PowerShell\7\pwsh.exe'
+      if (-not (Test-Path -LiteralPath $pwshPath)) {
+          $pwshPath = Get-ChildItem -Path 'C:\Program Files\PowerShell\*\pwsh.exe', 'C:\Program Files\WindowsApps\Microsoft.PowerShell*\pwsh.exe' -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+      }
+      if (-not $pwshPath -or -not (Test-Path -LiteralPath $pwshPath)) { throw 'pwsh.exe not found after installing Microsoft.PowerShell' }
+      if (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\OpenSSH')) { New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force | Out-Null }
+      New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name 'DefaultShell' -Value $pwshPath -PropertyType String -Force | Out-Null
+      Write-Output "==> OpenSSH DefaultShell = $pwshPath"
+
+      # --- 5. Verify ---
+      Update-SessionPath
+      Write-Output '===== windows-11-dev verification ====='
+      foreach ($check in @(
+          @{ Name = 'git'; Args = @('--version') },
+          @{ Name = 'python'; Args = @('--version') },
+          @{ Name = 'python3'; Args = @('--version') },
+          @{ Name = 'uv'; Args = @('--version') },
+          @{ Name = 'pwsh'; Args = @('--version') },
+          @{ Name = 'ssh'; Args = @('-V') }
+      )) {
+          $exe = $check.Name
+          if ($exe -eq 'python3') { $exe = Join-Path $pythonDir 'python3.exe' }
+          if ($exe -eq 'python') { $exe = $python }
+          try {
+              $out = (& $exe @($check.Args) 2>&1 | Out-String).Trim()
+              Write-Output "$($check.Name): $out"
+          } catch {
+              Write-Output "$($check.Name): NOT FOUND ($($_.Exception.Message))"
+          }
+      }
+      Get-Service -Name sshd, 'QEMU-GA' -ErrorAction SilentlyContinue | Format-Table -AutoSize Name, Status, StartType | Out-String | Write-Output
+      Get-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell | Select-Object DefaultShell | Out-String | Write-Output
+      Write-Output '===== windows-11-dev post-install done ====='
+
+floppy_files:
+  Autounattend.xml: &unattend |
+    <?xml version="1.0" encoding="utf-8"?>
+    <unattend xmlns="urn:schemas-microsoft-com:unattend">
+      <settings pass="windowsPE">
+        <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <SetupUILanguage>
+            <UILanguage>en-US</UILanguage>
+          </SetupUILanguage>
+          <InputLocale>en-US</InputLocale>
+          <SystemLocale>en-US</SystemLocale>
+          <UILanguage>en-US</UILanguage>
+          <UserLocale>en-US</UserLocale>
+        </component>
+        <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <RunSynchronous>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>6</Order>
+              <Path>cmd.exe /c "if exist D:\viostor\w11\amd64\viostor.inf drvload D:\viostor\w11\amd64\viostor.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>7</Order>
+              <Path>cmd.exe /c "if exist D:\vioscsi\w11\amd64\vioscsi.inf drvload D:\vioscsi\w11\amd64\vioscsi.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>8</Order>
+              <Path>cmd.exe /c "if exist E:\viostor\w11\amd64\viostor.inf drvload E:\viostor\w11\amd64\viostor.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>9</Order>
+              <Path>cmd.exe /c "if exist E:\vioscsi\w11\amd64\vioscsi.inf drvload E:\vioscsi\w11\amd64\vioscsi.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>10</Order>
+              <Path>cmd.exe /c "if exist F:\viostor\w11\amd64\viostor.inf drvload F:\viostor\w11\amd64\viostor.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>11</Order>
+              <Path>cmd.exe /c "if exist F:\vioscsi\w11\amd64\vioscsi.inf drvload F:\vioscsi\w11\amd64\vioscsi.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>12</Order>
+              <Path>cmd.exe /c "if exist G:\viostor\w11\amd64\viostor.inf drvload G:\viostor\w11\amd64\viostor.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>13</Order>
+              <Path>cmd.exe /c "if exist G:\vioscsi\w11\amd64\vioscsi.inf drvload G:\vioscsi\w11\amd64\vioscsi.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>14</Order>
+              <Path>cmd.exe /c "if exist H:\viostor\w11\amd64\viostor.inf drvload H:\viostor\w11\amd64\viostor.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>15</Order>
+              <Path>cmd.exe /c "if exist H:\vioscsi\w11\amd64\vioscsi.inf drvload H:\vioscsi\w11\amd64\vioscsi.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>16</Order>
+              <Path>cmd.exe /c "if exist I:\viostor\w11\amd64\viostor.inf drvload I:\viostor\w11\amd64\viostor.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>17</Order>
+              <Path>cmd.exe /c "if exist I:\vioscsi\w11\amd64\vioscsi.inf drvload I:\vioscsi\w11\amd64\vioscsi.inf"</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>1</Order>
+              <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>2</Order>
+              <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>3</Order>
+              <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>4</Order>
+              <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>5</Order>
+              <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path>
+            </RunSynchronousCommand>
+          </RunSynchronous>
+          <DiskConfiguration>
+            <Disk wcm:action="add">
+              <DiskID>0</DiskID>
+              <WillWipeDisk>true</WillWipeDisk>
+              <CreatePartitions>
+                <CreatePartition wcm:action="add">
+                  <Order>1</Order>
+                  <Type>EFI</Type>
+                  <Size>100</Size>
+                </CreatePartition>
+                <CreatePartition wcm:action="add">
+                  <Order>2</Order>
+                  <Type>MSR</Type>
+                  <Size>16</Size>
+                </CreatePartition>
+                <CreatePartition wcm:action="add">
+                  <Order>3</Order>
+                  <Type>Primary</Type>
+                  <Extend>true</Extend>
+                </CreatePartition>
+              </CreatePartitions>
+              <ModifyPartitions>
+                <ModifyPartition wcm:action="add">
+                  <Order>1</Order>
+                  <PartitionID>1</PartitionID>
+                  <Label>System</Label>
+                  <Format>FAT32</Format>
+                </ModifyPartition>
+                <ModifyPartition wcm:action="add">
+                  <Order>2</Order>
+                  <PartitionID>2</PartitionID>
+                </ModifyPartition>
+                <ModifyPartition wcm:action="add">
+                  <Order>3</Order>
+                  <PartitionID>3</PartitionID>
+                  <Label>Windows</Label>
+                  <Letter>C</Letter>
+                  <Format>NTFS</Format>
+                </ModifyPartition>
+              </ModifyPartitions>
+            </Disk>
+          </DiskConfiguration>
+          <ImageInstall>
+            <OSImage>
+              <InstallTo>
+                <DiskID>0</DiskID>
+                <PartitionID>3</PartitionID>
+              </InstallTo>
+              <InstallToAvailablePartition>false</InstallToAvailablePartition>
+              <WillShowUI>OnError</WillShowUI>
+            </OSImage>
+          </ImageInstall>
+          <UserData>
+            <AcceptEula>true</AcceptEula>
+            <FullName>VirtHouse</FullName>
+            <Organization>VirtHouse</Organization>
+            <ProductKey>
+              <Key>VK7JG-NPHTM-C97JM-9MPGT-3V66T</Key>
+              <WillShowUI>Never</WillShowUI>
+            </ProductKey>
+          </UserData>
+        </component>
+    <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <DriverPaths>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="1">
+          <Path>D:\viostor\w11\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="2">
+          <Path>D:\viostor\w10\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="3">
+          <Path>E:\viostor\w11\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="4">
+          <Path>E:\viostor\w10\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="5">
+          <Path>D:\NetKVM\w11\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="6">
+          <Path>E:\NetKVM\w11\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="7">
+          <Path>D:\NetKVM\w10\amd64</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="8">
+          <Path>E:\NetKVM\w10\amd64</Path>
+        </PathAndCredentials>
+      </DriverPaths>
+        </component>
+      </settings>
+      <settings pass="specialize">
+        <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <ComputerName>winhouse</ComputerName>
+          <TimeZone>UTC</TimeZone>
+        </component>
+        <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <RunSynchronous>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>1</Order>
+              <Path>net user virthouse VirtHouse1! /add</Path>
+            </RunSynchronousCommand>
+            <RunSynchronousCommand wcm:action="add">
+              <Order>2</Order>
+              <Path>net localgroup Administrators virthouse /add</Path>
+            </RunSynchronousCommand>
+          </RunSynchronous>
+        </component>
+      </settings>
+      <settings pass="oobeSystem">
+        <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <InputLocale>en-US</InputLocale>
+          <SystemLocale>en-US</SystemLocale>
+          <UILanguage>en-US</UILanguage>
+          <UserLocale>en-US</UserLocale>
+        </component>
+        <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <AutoLogon>
+            <Password>
+              <Value>VirtHouse1!</Value>
+              <PlainText>true</PlainText>
+            </Password>
+            <Enabled>true</Enabled>
+            <LogonCount>2</LogonCount>
+            <Username>virthouse</Username>
+          </AutoLogon>
+          <OOBE>
+            <HideEULAPage>true</HideEULAPage>
+            <HideLocalAccountScreen>true</HideLocalAccountScreen>
+            <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+            <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+            <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+            <NetworkLocation>Work</NetworkLocation>
+            <ProtectYourPC>3</ProtectYourPC>
+            <SkipMachineOOBE>true</SkipMachineOOBE>
+            <SkipUserOOBE>true</SkipUserOOBE>
+          </OOBE>
+          <UserAccounts>
+            <LocalAccounts>
+              <LocalAccount wcm:action="add">
+                <Password>
+                  <Value>VirtHouse1!</Value>
+                  <PlainText>true</PlainText>
+                </Password>
+                <Group>Administrators</Group>
+                <DisplayName>VirtHouse</DisplayName>
+                <Name>virthouse</Name>
+                <Description>VirtHouse operator</Description>
+              </LocalAccount>
+            </LocalAccounts>
+          </UserAccounts>
+          <FirstLogonCommands>
+            <SynchronousCommand wcm:action="add">
+              <Order>1</Order>
+              <CommandLine>cmd.exe /c "for %d in (C D E F G H I J) do @if exist %d:\viostor\w11\amd64\viostor.inf pnputil /add-driver %d:\viostor\w11\amd64\viostor.inf /install"</CommandLine>
+              <RequiresUserInput>false</RequiresUserInput>
+            </SynchronousCommand>
+            <SynchronousCommand wcm:action="add">
+              <Order>2</Order>
+              <CommandLine>cmd.exe /c "for %d in (C D E F G H I J) do @if exist %d:\NetKVM\w11\amd64\netkvm.inf pnputil /add-driver %d:\NetKVM\w11\amd64\netkvm.inf /install"</CommandLine>
+              <RequiresUserInput>false</RequiresUserInput>
+            </SynchronousCommand>
+            <SynchronousCommand wcm:action="add">
+              <Order>3</Order>
+              <CommandLine>cmd.exe /c "reg add HKLM\SYSTEM\CurrentControlSet\Services\viostor /v Start /t REG_DWORD /d 0 /f &amp; reg add HKLM\SYSTEM\CurrentControlSet\Services\viostor /v BootFlags /t REG_DWORD /d 1 /f"</CommandLine>
+              <RequiresUserInput>false</RequiresUserInput>
+            </SynchronousCommand>
+            <SynchronousCommand wcm:action="add">
+              <Order>4</Order>
+              <CommandLine>cmd.exe /c reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f</CommandLine>
+              <RequiresUserInput>false</RequiresUserInput>
+            </SynchronousCommand>
+            <SynchronousCommand wcm:action="add">
+              <Order>5</Order>
+              <CommandLine>cmd.exe /c netsh advfirewall firewall add rule name="WinRM-HTTP" dir=in localport=5985 protocol=TCP profile=any action=allow</CommandLine>
+              <RequiresUserInput>false</RequiresUserInput>
+            </SynchronousCommand>
+            <SynchronousCommand wcm:action="add">
+              <Order>6</Order>
+              <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Force; Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue; Enable-PSRemoting -SkipNetworkProfileCheck -Force; Set-Service WinRM -StartupType Automatic; Start-Service WinRM; Set-Item -Path WSMan:\localhost\Service\Auth\Basic -Value $true; Set-Item -Path WSMan:\localhost\Service\AllowUnencrypted -Value $true; Set-Item -Path WSMan:\localhost\MaxTimeoutms -Value 1800000; Set-Item -Path WSMan:\localhost\Shell\MaxMemoryPerShellMB -Value 1024; Restart-Service WinRM"</CommandLine>
+              <RequiresUserInput>false</RequiresUserInput>
+            </SynchronousCommand>
+          </FirstLogonCommands>
+        </component>
+      </settings>
+    </unattend>
+cd_files:
+  Autounattend.xml: *unattend

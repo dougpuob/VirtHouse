@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Request
@@ -12,10 +13,14 @@ from virthouse.api.deps import ConfigDep
 from virthouse.config.images import (
     DEFAULT_IMAGES_PATH,
     ImageCatalog,
+    UsableImage,
+    remove_build,
+    remove_image,
     save_images,
     upsert_build,
     upsert_image,
 )
+
 router = APIRouter(prefix="/images", tags=["images"])
 
 _ACTIVE = {"pending", "starting", "booting", "ready"}
@@ -31,10 +36,36 @@ class ImageError(Exception):
     """Promote or catalog update failed."""
 
 
+def _enrich_catalog(catalog: ImageCatalog, bases: Path) -> ImageCatalog:
+    enriched: list[UsableImage] = []
+    for item in catalog.images:
+        size: int | None = None
+        modified_at: str | None = None
+        target = (bases / item.file).resolve()
+        if target.parent == bases and target.is_file():
+            try:
+                stat = target.stat()
+                size = stat.st_size
+                modified_at = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+            except OSError:
+                pass
+        enriched.append(
+            UsableImage(
+                name=item.name,
+                file=item.file,
+                status=item.status,
+                bytes=size,
+                modified_at=modified_at,
+            )
+        )
+    return ImageCatalog(builds=list(catalog.builds), images=enriched)
+
+
 @router.get("", response_model=ImageCatalog)
-async def get_images(request: Request) -> ImageCatalog:
-    """Return build status and usable-image status."""
-    return request.app.state.images
+async def get_images(request: Request, config: ConfigDep) -> ImageCatalog:
+    """Return build status and usable-image status with file metadata."""
+    bases = Path(config.paths.bases).expanduser().resolve()
+    return _enrich_catalog(request.app.state.images, bases)
 
 
 @router.post("/promote", response_model=ImageCatalog)
@@ -49,7 +80,7 @@ async def promote_image(body: PromoteRequest, request: Request, config: ConfigDe
         raise ImageError("promoted file must end with .qcow2.")
 
     work_dir = Path(config.paths.work).expanduser().resolve() / build
-    source = _find_qcow2(work_dir)
+    source = find_qcow2(work_dir)
     bases = Path(config.paths.bases).expanduser().resolve()
     bases.mkdir(parents=True, exist_ok=True)
     target = (bases / disk_name).resolve()
@@ -68,7 +99,57 @@ async def promote_image(body: PromoteRequest, request: Request, config: ConfigDe
     path = getattr(request.app.state, "images_path", None) or DEFAULT_IMAGES_PATH
     save_images(catalog, path)
     request.app.state.images = catalog
-    return catalog
+    return _enrich_catalog(catalog, bases)
+
+
+@router.delete("/builds/{name}", response_model=ImageCatalog)
+async def delete_build_record(name: str, request: Request, config: ConfigDep) -> ImageCatalog:
+    """Remove a non-running build record from images.yaml and clean its work folder if failed."""
+    leaf = _leaf_name(name, "build")
+    catalog = request.app.state.images
+    record = next((item for item in catalog.builds if item.name == leaf), None)
+    if record is None:
+        raise ImageError(f"build record {leaf} not found.")
+    if record.status == "running":
+        raise ImageError("cannot remove a running build record.")
+    if record.status != "done":
+        work_root = Path(config.paths.work).expanduser().resolve()
+        work_dir = (work_root / leaf).resolve()
+        if work_dir.parent == work_root and work_dir.exists():
+            shutil.rmtree(work_dir, ignore_errors=True)
+    updated = remove_build(catalog, leaf)
+    path = getattr(request.app.state, "images_path", None) or DEFAULT_IMAGES_PATH
+    save_images(updated, path)
+    request.app.state.images = updated
+    bases = Path(config.paths.bases).expanduser().resolve()
+    return _enrich_catalog(updated, bases)
+
+
+@router.delete("/{name}", response_model=ImageCatalog)
+async def delete_image(name: str, request: Request, config: ConfigDep) -> ImageCatalog:
+    """Delete a usable base image if no active VM is using it."""
+    leaf = _leaf_name(name, "image")
+    catalog = request.app.state.images
+    entry = next((item for item in catalog.images if item.name == leaf), None)
+    if entry is None:
+        raise ImageError(f"image {leaf} not found.")
+
+    manager = getattr(request.app.state, "vms", None)
+    if manager is not None:
+        for record in manager.list():
+            if record.status in _ACTIVE and record.base_image == entry.file:
+                raise ImageError(f"base image {entry.file} is in use by running VM {record.name}.")
+
+    bases = Path(config.paths.bases).expanduser().resolve()
+    target = (bases / entry.file).resolve()
+    if target.parent == bases and target.is_file():
+        target.unlink()
+
+    updated = remove_image(catalog, leaf)
+    path = getattr(request.app.state, "images_path", None) or DEFAULT_IMAGES_PATH
+    save_images(updated, path)
+    request.app.state.images = updated
+    return _enrich_catalog(updated, bases)
 
 
 def _leaf_name(value: str, label: str) -> str:
@@ -78,7 +159,7 @@ def _leaf_name(value: str, label: str) -> str:
     return leaf
 
 
-def _find_qcow2(work_dir: Path) -> Path:
+def find_qcow2(work_dir: Path) -> Path:
     if not work_dir.is_dir():
         raise ImageError(f"build output directory not found: {work_dir}")
     disks = sorted(path for path in work_dir.glob("*.qcow2") if path.is_file())

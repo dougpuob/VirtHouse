@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -28,6 +29,42 @@ from virthouse.build.screen import (
 
 logger = logging.getLogger(__name__)
 
+# #region agent log
+_DEBUG_LOG = Path("/home/dougpuob/workspace/virthouse/virthouse.git/.cursor/debug-96c5a3.log")
+_WATCH = (
+    "typing",
+    "waiting for ssh",
+    "ssh handshake",
+    "error",
+    "http",
+    "timeout",
+    "autoinstall",
+    "starting vm",
+    "qemu",
+    "connected",
+    "provisioning",
+    "gracefully shutting",
+)
+
+
+def _agent_log(hypothesis_id: str, location: str, message: str, data: dict | None = None) -> None:
+    payload = {
+        "sessionId": "96c5a3",
+        "hypothesisId": hypothesis_id,
+        "location": location,
+        "message": message,
+        "data": data or {},
+        "timestamp": int(time.time() * 1000),
+    }
+    try:
+        with _DEBUG_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, default=str) + "\n")
+    except Exception:
+        pass
+
+
+# #endregion
+
 StatusHook = Callable[[str, str], None]
 
 
@@ -41,6 +78,10 @@ class _Run:
     hcl_path: Path
     qmp_socket: Path
     vnc_port: int
+    iso: str = ""
+    template: str = ""
+    started_at: str = ""
+    finished_at: str = ""
     log: list[str] = field(default_factory=list)
     shots: list[dict[str, str]] = field(default_factory=list)
     label: str = ""
@@ -88,6 +129,10 @@ class BuildRunner:
             name=run.name,
             status=run.status,
             output_directory=run.output_directory,
+            iso=run.iso,
+            template=run.template,
+            started_at=run.started_at,
+            finished_at=run.finished_at,
             label=run.label,
             frame=run.board.frame,
             vnc_port=run.vnc_port if display_up else None,
@@ -122,6 +167,11 @@ class BuildRunner:
         work: Path,
         history: object | None = None,
         on_status: StatusHook | None = None,
+        files: dict[str, str] | None = None,
+        extra_qemuargs: list[list[str]] | None = None,
+        iso: str = "",
+        template: str = "",
+        overwrite: bool = False,
     ) -> BuildView:
         """Write the template and start Packer. The display is captured afterwards."""
         leaf = safe_name(name)
@@ -129,61 +179,45 @@ class BuildRunner:
             raise BuildError("A pack is already running.")
         self._binary = self._resolve_packer()
         output = work / leaf
+        if overwrite and output.exists():
+            if output.is_dir():
+                shutil.rmtree(output, ignore_errors=True)
+            else:
+                output.unlink(missing_ok=True)
         if output.exists() and (not output.is_dir() or any(output.iterdir())):
             raise BuildError(f"Packer will not write into {output} because it is not empty.")
         run_id = uuid.uuid4().hex
         directory = work / ".runs" / run_id
         directory.mkdir(parents=True, exist_ok=False)
         (directory / "shots").mkdir()
+        for filename, body in (files or {}).items():
+            leaf_name = Path(filename).name
+            if not leaf_name or leaf_name in {".", ".."}:
+                continue
+            (directory / leaf_name).write_text(body, encoding="utf-8")
         qmp_socket = directory / "packer.qmp"
         hcl_path = directory / "template.pkr.hcl"
         vnc_port = free_vnc_port()
-        hcl_path.write_text(instrument_hcl(hcl, qmp_socket, vnc_port), encoding="utf-8")
+        written = instrument_hcl(hcl, qmp_socket, vnc_port, extra_qemuargs)
+        hcl_path.write_text(written, encoding="utf-8")
         # #region agent log
-        try:
-            import json as _json
-
-            _written = hcl_path.read_text(encoding="utf-8")
-            _boot = ""
-            if "boot_command" in _written:
-                _boot = _written.split("boot_command", 1)[1][:400]
-            _payload = {
-                "sessionId": "2a8887",
-                "runId": run_id,
-                "hypothesisId": "A,B,C",
-                "location": "runner.py:start",
-                "message": "packer hcl flags at start",
-                "data": {
-                    "name": leaf,
-                    "has_efibootmgr": "efibootmgr" in _written,
-                    "has_cd_bootindex0": "ide-cd.bootindex=0" in _written,
-                    "has_disk_bootindex1": "virtio-blk-pci.bootindex=1" in _written,
-                    "has_cd_bootindex2": "ide-cd.bootindex=2" in _written,
-                    "boot_cmd_has_backslash_semi": "nocloud-net\\;s=" in _written
-                    or "nocloud-net\\\\;s=" in _written,
-                    "boot_cmd_has_clean_semi": "nocloud-net;s=" in _written
-                    and "nocloud-net\\;s=" not in _written,
-                    "boot_cmd_has_quoted_ds": 'ds="nocloud-net;s=' in _written
-                    or "ds=\\\"nocloud-net;s=" in _written,
-                    "has_libncurses5_dev": "libncurses5-dev" in _written,
-                    "has_libncurses_dev": "libncurses-dev" in _written,
-                    "late_commands_snippet": (
-                        _written.split("late-commands:", 1)[1][:350]
-                        if "late-commands:" in _written
-                        else ""
-                    ),
-                    "boot_snippet": _boot[:300],
-                },
-                "timestamp": int(time.time() * 1000),
-            }
-            with open(
-                "/home/dougpuob/workspace/virthouse/virthouse.git/.cursor/debug-2a8887.log",
-                "a",
-                encoding="utf-8",
-            ) as _df:
-                _df.write(_json.dumps(_payload) + "\n")
-        except Exception:
-            pass
+        _agent_log(
+            "D",
+            "runner.py:start",
+            "packer run directory ready",
+            {
+                "run_id": run_id,
+                "name": leaf,
+                "output": str(output),
+                "vnc_port": vnc_port,
+                "has_boot_command": "boot_command" in written,
+                "has_nocloud": "nocloud-net" in written,
+                "has_efi_boot": "efi_boot" in written,
+                "has_virtio_bootindex": "virtio-blk-pci.bootindex=1" in written,
+                "has_cd_bootindex2": "ide-cd.bootindex=2" in written,
+                "extra_qemuargs": extra_qemuargs or [],
+            },
+        )
         # #endregion
         run = _Run(
             id=run_id,
@@ -191,6 +225,9 @@ class BuildRunner:
             status="running",
             output_directory=str(output),
             directory=directory,
+            iso=iso,
+            template=template,
+            started_at=datetime.now(timezone.utc).isoformat(),
             hcl_path=hcl_path,
             qmp_socket=qmp_socket,
             vnc_port=vnc_port,
@@ -211,6 +248,22 @@ class BuildRunner:
         run.cancel = True
         self._stop_process(run)
         return self.view(run)
+
+    def delete(self, run_id: str) -> _Run:
+        run = self._require(run_id)
+        if run.status == "running":
+            raise BuildError("Stop the install before removing it.")
+        self._runs.pop(run_id, None)
+        if run.directory.exists():
+            shutil.rmtree(run.directory, ignore_errors=True)
+        if run.status != "done":
+            output = Path(run.output_directory)
+            if output.exists():
+                if output.is_dir():
+                    shutil.rmtree(output, ignore_errors=True)
+                else:
+                    output.unlink(missing_ok=True)
+        return run
 
     async def shutdown(self) -> None:
         for run in list(self._runs.values()):
@@ -235,6 +288,14 @@ class BuildRunner:
             if run.cancel:
                 run.status = "cancelled"
                 return
+            # #region agent log
+            _agent_log(
+                "D",
+                "runner.py:_follow",
+                "packer init finished",
+                {"run_id": run.id, "name": run.name, "code": code, "tail": run.log[-8:]},
+            )
+            # #endregion
             if code != 0:
                 run.status = "failed"
                 run.error = run.log[-1] if run.log else "packer init failed."
@@ -260,6 +321,23 @@ class BuildRunner:
             else:
                 run.status = "failed"
                 run.error = run.log[-1] if run.log else f"packer exited {exit_code}."
+            # #region agent log
+            _agent_log(
+                "C",
+                "runner.py:_follow",
+                "packer build finished",
+                {
+                    "run_id": run.id,
+                    "name": run.name,
+                    "status": run.status,
+                    "exit_code": exit_code,
+                    "error": run.error,
+                    "shots": len(run.shots),
+                    "label": run.label,
+                    "tail": run.log[-12:],
+                },
+            )
+            # #endregion
         except Exception as exc:
             logger.exception("pack %s failed", run.name)
             run.status = "cancelled" if run.cancel else "failed"
@@ -268,43 +346,7 @@ class BuildRunner:
             if run.status == "running":
                 run.status = "failed"
                 run.error = run.error or "Packer stopped."
-            # #region agent log
-            try:
-                import json as _json
-
-                _h = run.hcl_path.read_text(encoding="utf-8") if run.hcl_path.exists() else ""
-                _log = "\n".join(run.log)
-                _payload = {
-                    "sessionId": "2a8887",
-                    "runId": run.id,
-                    "hypothesisId": "A,B,D",
-                    "location": "runner.py:finish",
-                    "message": "packer run finished",
-                    "data": {
-                        "name": run.name,
-                        "status": run.status,
-                        "error": (run.error or "")[:240],
-                        "has_efibootmgr": "efibootmgr" in _h,
-                        "has_cd_bootindex0": "ide-cd.bootindex=0" in _h,
-                        "has_disk_bootindex1": "virtio-blk-pci.bootindex=1" in _h,
-                        "has_cd_bootindex2": "ide-cd.bootindex=2" in _h,
-                        "ssh_connected": "Connected to SSH!" in _log
-                        or "Connected to SSH" in _log,
-                        "ssh_timeout": "Timeout waiting for SSH" in _log,
-                        "shot_count": len(run.shots),
-                        "last_label": run.label[:120],
-                    },
-                    "timestamp": int(time.time() * 1000),
-                }
-                with open(
-                    "/home/dougpuob/workspace/virthouse/virthouse.git/.cursor/debug-2a8887.log",
-                    "a",
-                    encoding="utf-8",
-                ) as _df:
-                    _df.write(_json.dumps(_payload) + "\n")
-            except Exception:
-                pass
-            # #endregion
+            run.finished_at = datetime.now(timezone.utc).isoformat()
             self._finish_note(run)
             self._record_status(run)
 
@@ -388,6 +430,25 @@ class BuildRunner:
             label = step_label(cleaned)
             if label:
                 run.label = label
+            # #region agent log
+            low = cleaned.lower()
+            if any(token in low for token in _WATCH):
+                hid = "A"
+                if "ssh" in low:
+                    hid = "C"
+                elif "http" in low or "autoinstall" in low:
+                    hid = "B"
+                elif "error" in low or "timeout" in low:
+                    hid = "C"
+                elif "bootindex" in low or "efi" in low:
+                    hid = "E"
+                _agent_log(
+                    hid,
+                    "runner.py:_append",
+                    "packer line",
+                    {"run_id": run.id, "label": run.label, "line": cleaned[:400]},
+                )
+            # #endregion
         del run.log[:-500]
 
     def _require(self, run_id: str) -> _Run:

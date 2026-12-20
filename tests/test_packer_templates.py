@@ -102,6 +102,8 @@ def test_include_rejects_path_escape(tmp_path: Path) -> None:
 def test_list_templates_includes_ubuntu_desktop() -> None:
     ids = [item.id for item in list_templates()]
     assert "ubuntu-24.04-desktop" in ids
+    assert "ubuntu-24.04-server" in ids
+    assert "windows-11" in ids
 
 
 def test_get_template_by_id() -> None:

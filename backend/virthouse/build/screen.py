@@ -54,17 +54,24 @@ def hcl_string(value: str) -> str:
     return f'"{escaped}"'
 
 
-def instrument_hcl(hcl: str, qmp_socket: Path, vnc_port: int) -> str:
+def instrument_hcl(
+    hcl: str,
+    qmp_socket: Path,
+    vnc_port: int,
+    extra_qemuargs: list[list[str]] | None = None,
+) -> str:
     """Give Packer's QEMU a fixed shared VNC port and a QMP socket.
 
     Packer types the boot command on that VNC display. ``share=force-shared``
     keeps Packer's connection when a view-only client attaches. QMP screendump
     still keeps a screenshot when the picture changes.
 
-    A UEFI template gets disk-before-CD ``bootindex`` values. Packer omits
-    ``-boot`` when ``efi_boot`` is set. Preferring the virtio disk lets the
-    post-install reboot leave the ISO; an empty disk fails and falls through
-    to the CD for the first boot.
+    No ``bootindex`` is set. With OVMF, giving the virtio disk a bootindex makes
+    the firmware skip the CD drives entirely and drop to the UEFI shell, and a
+    ``-global ide-cd.bootindex`` fails when several CD drives share it. Left
+    alone, OVMF tries the install CD first; Windows and Ubuntu both wait for a
+    key press ("Press any key to boot from CD or DVD") that nobody sends after
+    the install, so the reboot falls through to the installed disk.
     """
     if _SOURCE not in hcl:
         raise BuildError('The template has no qemu source.')
@@ -73,12 +80,10 @@ def instrument_hcl(hcl: str, qmp_socket: Path, vnc_port: int) -> str:
         raise BuildError("The VNC port is outside the range Packer gives QEMU.")
     socket_arg = f"unix:{qmp_socket},server=on,wait=off"
     vnc_arg = f"127.0.0.1:{display},share=force-shared"
-    boot = ""
-    if re.search(r"(?m)^\s*efi_boot\s*=\s*true\s*$", hcl):
-        boot = (
-            '    [ "-global", "virtio-blk-pci.bootindex=1" ],\n'
-            '    [ "-global", "ide-cd.bootindex=2" ],\n'
-        )
+    extras = ""
+    for args in extra_qemuargs or []:
+        quoted = ", ".join(hcl_string(part) for part in args)
+        extras += f"    [ {quoted} ],\n"
     extra = (
         '  vnc_bind_address  = "127.0.0.1"\n'
         f"  vnc_port_min      = {vnc_port}\n"
@@ -86,7 +91,7 @@ def instrument_hcl(hcl: str, qmp_socket: Path, vnc_port: int) -> str:
         "  qemuargs = [\n"
         f"    [ \"-vnc\", {hcl_string(vnc_arg)} ],\n"
         f"    [ \"-qmp\", {hcl_string(socket_arg)} ],\n"
-        f"{boot}"
+        f"{extras}"
         "  ]\n"
     )
     return hcl.replace(_SOURCE, _SOURCE + extra, 1)

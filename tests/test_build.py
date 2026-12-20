@@ -45,12 +45,22 @@ def test_instrument_hcl_adds_vnc_and_qmp() -> None:
     assert "bootindex" not in text
 
 
-def test_instrument_hcl_prefers_uefi_disk_over_cd() -> None:
+def test_instrument_hcl_appends_extra_qemuargs() -> None:
+    text = instrument_hcl(
+        SAMPLE,
+        Path("/tmp/packer.qmp"),
+        5911,
+        extra_qemuargs=[["-drive", "file=/tmp/virtio-win.iso,media=cdrom,readonly=on"]],
+    )
+    assert "virtio-win.iso,media=cdrom,readonly=on" in text
+    assert text.index("vnc_port_min") < text.index("iso_url")
+
+
+def test_instrument_hcl_leaves_uefi_boot_order_alone() -> None:
     hcl = 'source "qemu" "image" {\n  efi_boot = true\n  iso_url = "disc.iso"\n}\n'
     text = instrument_hcl(hcl, Path("/tmp/packer.qmp"), 5911)
-    assert '[ "-global", "virtio-blk-pci.bootindex=1" ]' in text
-    assert '[ "-global", "ide-cd.bootindex=2" ]' in text
-    assert "ide-cd.bootindex=0" not in text
+    # bootindex on the disk makes OVMF skip the CD and land in the UEFI shell.
+    assert "bootindex" not in text
     assert text.index("qemuargs") < text.index("efi_boot")
 
 

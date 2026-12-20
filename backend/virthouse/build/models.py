@@ -20,6 +20,10 @@ class BuildView(BaseModel):
     name: str
     status: str
     output_directory: str
+    iso: str = ""
+    template: str = ""
+    started_at: str = ""
+    finished_at: str = ""
     label: str = ""
     frame: int = 0
     vnc_port: int | None = None
@@ -29,7 +33,16 @@ class BuildView(BaseModel):
 
 
 class BuildRequest(BaseModel):
-    """The template to hand to Packer."""
+    """Start an unattended pack from an ISO, or hand Packer a raw template."""
 
-    name: str
-    hcl: str
+    iso: str = ""
+    name: str = ""
+    hcl: str = ""
+    template: str = Field(
+        default="",
+        description="Operating system to install (Packer template id). Empty detects it from the ISO name.",
+    )
+    overwrite: bool = Field(
+        default=False,
+        description="Remove any existing work output directory for this image name before starting.",
+    )
