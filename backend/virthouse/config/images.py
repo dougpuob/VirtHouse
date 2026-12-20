@@ -20,11 +20,13 @@ class BuildRecord(BaseModel):
 
 
 class UsableImage(BaseModel):
-    """A disk a machine may start from. ``file`` is the name inside the bases directory."""
+    """A disk a machine may start from. file is the name inside the bases directory."""
 
     name: str
     file: str
     status: str
+    bytes: int | None = None
+    modified_at: str | None = None
 
 
 class ImageCatalog(BaseModel):
@@ -42,3 +44,54 @@ def load_images(path: str | Path | None = None) -> ImageCatalog:
     if not isinstance(raw, dict):
         raise ValueError(f"Image catalog root must be a mapping, got {type(raw).__name__}")
     return ImageCatalog.model_validate(raw)
+
+
+def save_images(catalog: ImageCatalog, path: str | Path | None = None) -> Path:
+    """Write the catalog back to images.yaml."""
+    catalog_path = Path(path).expanduser().resolve() if path is not None else DEFAULT_IMAGES_PATH.resolve()
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "builds": [{"name": item.name, "status": item.status} for item in catalog.builds],
+        "images": [
+            {"name": item.name, "file": item.file, "status": item.status}
+            for item in catalog.images
+        ],
+    }
+    text = yaml.safe_dump(payload, default_flow_style=False, sort_keys=False)
+    catalog_path.write_text(text, encoding="utf-8")
+    return catalog_path
+
+
+def upsert_build(catalog: ImageCatalog, name: str, status: str) -> ImageCatalog:
+    """Insert or replace one build row by name."""
+    leaf = str(name).strip()
+    if not leaf:
+        raise ValueError("build name is required")
+    builds = [item for item in catalog.builds if item.name != leaf]
+    builds.append(BuildRecord(name=leaf, status=status))
+    return ImageCatalog(builds=builds, images=list(catalog.images))
+
+
+def remove_build(catalog: ImageCatalog, name: str) -> ImageCatalog:
+    """Remove one build row by name if present."""
+    leaf = str(name).strip()
+    builds = [item for item in catalog.builds if item.name != leaf]
+    return ImageCatalog(builds=builds, images=list(catalog.images))
+
+
+def upsert_image(catalog: ImageCatalog, name: str, file: str, status: str) -> ImageCatalog:
+    """Insert or replace one usable-image row by name."""
+    leaf = str(name).strip()
+    disk = str(file).strip()
+    if not leaf or not disk:
+        raise ValueError("image name and file are required")
+    images = [item for item in catalog.images if item.name != leaf]
+    images.append(UsableImage(name=leaf, file=disk, status=status))
+    return ImageCatalog(builds=list(catalog.builds), images=images)
+
+
+def remove_image(catalog: ImageCatalog, name: str) -> ImageCatalog:
+    """Remove one usable-image row by name if present."""
+    leaf = str(name).strip()
+    images = [item for item in catalog.images if item.name != leaf]
+    return ImageCatalog(builds=list(catalog.builds), images=images)

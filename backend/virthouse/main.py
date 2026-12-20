@@ -20,6 +20,7 @@ from virthouse.config.images import ImageCatalog, load_images
 from virthouse.config.models import SystemConfig
 from virthouse.history.store import HistoryStore
 from virthouse.host.display import HostDisplay
+from virthouse.api.v1.images import ImageError
 from virthouse.build.errors import BuildError, BuildNotFound
 from virthouse.build.runner import BuildRunner
 from virthouse.vm.errors import VmError, VmNotFound
@@ -39,6 +40,7 @@ def create_app(
     config: SystemConfig | None = None,
     manager: VmManager | None = None,
     images: ImageCatalog | None = None,
+    images_path: Path | None = None,
     history: HistoryStore | None = None,
     display: HostDisplay | None = None,
     builds: BuildRunner | None = None,
@@ -49,8 +51,15 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         cfg = config if config is not None else load_config()
         store = history if history is not None else HistoryStore(Path(cfg.paths.history))
+        catalog_path = images_path
         app.state.config = cfg
-        app.state.images = images if images is not None else load_images()
+        app.state.images_path = catalog_path
+        if images is not None:
+            app.state.images = images
+        elif catalog_path is not None:
+            app.state.images = load_images(catalog_path)
+        else:
+            app.state.images = load_images()
         app.state.history = store
         app.state.vms = manager if manager is not None else VmManager(cfg, history=store)
         app.state.builds = builds if builds is not None else BuildRunner()
@@ -110,6 +119,10 @@ def create_app(
 
     @app.exception_handler(BuildError)
     async def build_error(_request: Request, exc: BuildError) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @app.exception_handler(ImageError)
+    async def image_error(_request: Request, exc: ImageError) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
     return app

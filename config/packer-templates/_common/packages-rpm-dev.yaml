@@ -1,0 +1,20 @@
+# Shared rpm packages for Fedora/RHEL/openSUSE Packer templates.
+# Package names differ from apt — do not reuse packages-apt-dev.yaml.
+
+packages:
+  - openssh-server
+  - qemu-guest-agent
+  - iputils
+  - curl
+  - git
+  - p7zip
+  - vim-enhanced
+  - gcc
+  - gcc-c++
+  - make
+  - ninja-build
+  - cmake
+  - lm_sensors
+  - htop
+  - libzip-devel
+  - ncurses-devel

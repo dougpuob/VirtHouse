@@ -1,0 +1,22 @@
+# Shared apt packages for Debian/Ubuntu Packer templates.
+# Do not use for rpm-based distros — see packages-rpm-dev.yaml.
+
+packages:
+  - openssh-server
+  - qemu-guest-agent
+  - iputils-ping
+  - apt-utils
+  - net-tools
+  - python3-pip
+  - curl
+  - git
+  - p7zip-full
+  - vim
+  - build-essential
+  - ninja-build
+  - cmake
+  - lm-sensors
+  - htop
+  - libzip-dev
+  - libtinfo-dev
+  - libncurses-dev

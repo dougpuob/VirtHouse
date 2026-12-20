@@ -1,0 +1,63 @@
+# Unattended Ubuntu 24.04 live-server (Subiquity autoinstall).
+# Shared apt packages come from _common/packages-apt-dev.yaml.
+
+id: ubuntu-24.04-server
+title: Ubuntu 24.04 Server
+iso_match: ^ubuntu-24\.04(?:\.\d+)?-live-server(?:-[a-z0-9_]+)?$
+
+include:
+  - _common/packages-apt-dev.yaml
+
+name: ubuntu2404-server
+vm_name: ubuntu2404-server.qcow2
+disk_size: "40960M"
+machine_type: q35
+cpus: "4"
+memory: "4096"
+firmware: uefi
+efi_code: /usr/share/OVMF/OVMF_CODE_4M.fd
+efi_vars: /usr/share/OVMF/OVMF_VARS_4M.fd
+boot_wait: 8s
+boot_key_interval: 40ms
+boot_command: |
+  e<wait>
+  <down><down><down><end>
+   autoinstall ds="nocloud-net;s=http://{{ .HTTPIP }}:{{ .HTTPPort }}/" ---
+  <wait><f10>
+user_data: |
+  #cloud-config
+  autoinstall:
+    version: 1
+    locale: en_US.UTF-8
+    keyboard:
+      layout: us
+    identity:
+      hostname: ubuntu2404
+      username: virthouse
+      password: "$6$QYvqDUh7fVGCVINo$O1iLX7TDkW2T9w3jqjvRgHhMiwnAOmWwVCJ./EjhEcjXUcfVmdoJHBiQPvIePE7MZwEcODWiWNZXYvD1Sb8pe/"
+    ssh:
+      install-server: true
+      allow-pw: true
+    storage:
+      layout:
+        name: direct
+    late-commands:
+      - curtin in-target -- systemctl enable qemu-guest-agent
+      - curtin in-target -- systemctl enable ssh
+      - |
+        if [ -d /sys/firmware/efi ]; then
+          apt-get install -y efibootmgr
+          BOOTNUM=$(efibootmgr | sed -n 's/^Boot\([0-9A-Fa-f]*\).*[Uu]buntu.*/\1/p' | head -n1)
+          if [ -n "$BOOTNUM" ]; then
+            efibootmgr -o "$BOOTNUM"
+          fi
+        fi
+meta_data: |
+  instance-id: ubuntu2404-server
+communicator: ssh
+username: virthouse
+password: virthouse
+timeout: 60m
+shutdown_command: echo virthouse | sudo -S shutdown -P now
+shutdown_timeout: 5m
+provisioners: []
