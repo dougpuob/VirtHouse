@@ -4,7 +4,7 @@
 id: windows-11-dev
 managed_ssh: windows
 title: Windows 10/11 (Dev Tools)
-iso_match: '(?i)(?:^|[^a-z0-9])(?:windows|win)[-_ ]?(?:10|11|server)'
+iso_match: '(?i)(?:^|[^a-z0-9])(?:windows|win)[-_ ]?(?:10|11)'
 
 name: windows-dev-q35
 vm_name: windows-dev-q35.qcow2
@@ -79,7 +79,11 @@ provisioners:
     prelude: *media
     script: |
       $disc = Split-Path $gt
-      $osDir = if ([Environment]::OSVersion.Version.Build -ge 22000) { 'w11' } else { 'w10' }
+      $os = Get-CimInstance Win32_OperatingSystem
+      $osDir = if ($os.ProductType -ne 1) {
+          if ($os.BuildNumber -ne '26100') { throw "Unsupported Server build: $($os.BuildNumber)" }
+          '2k25'
+      } elseif ([int]$os.BuildNumber -ge 22000) { 'w11' } else { 'w10' }
       $tools = Join-Path $env:ProgramFiles 'VirtHouse\VirtIO'
       New-Item -ItemType Directory -Path $tools -Force | Out-Null
       # The MSI and first logon have already staged most drivers.
@@ -104,6 +108,7 @@ provisioners:
           }
           Get-ChildItem $source -File | Where-Object { $_.Extension -in '.exe','.dll' -and $_.Name -notlike '*-test.exe' } | Copy-Item -Destination $tools -Force
       }
+      if (!$infs) { throw "No VirtIO drivers found for $osDir" }
       $infs | Set-Content (Join-Path $tools 'drivers.txt')
       $global:LASTEXITCODE = 0
       (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks | Set-Content (Join-Path $tools 'boot.txt')
@@ -210,6 +215,11 @@ provisioners:
       if ($LASTEXITCODE -ne 0) { throw "WinGet source check failed: $LASTEXITCODE" }
 
       $winget | Set-Content $wingetPath
+      # Remove inbox OpenSSH before the scheduled restart, not during Preview installation.
+      if ((Get-CimInstance Win32_OperatingSystem).ProductType -ne 1) {
+          Get-WindowsCapability -Online -Name 'OpenSSH.*' | Where-Object State -eq Installed |
+              ForEach-Object { Remove-WindowsCapability -Online -Name $_.Name -ErrorAction Stop }
+      }
   - type: windows-restart
   - type: powershell
     stage: 07-check-virtio
@@ -277,6 +287,9 @@ provisioners:
       # VirtioFS should only start when the host provides a filesystem device.
       if (!(Get-Service VirtioFsSvc -ErrorAction SilentlyContinue)) {
           New-Service -Name VirtioFsSvc -BinaryPathName ('"' + (Join-Path $tools 'virtiofs.exe') + '"') -StartupType Manual -DependsOn VirtioFsDrv | Out-Null
+      }
+      if ((Get-CimInstance Win32_OperatingSystem).ProductType -ne 1) {
+          Set-Service VirtioFsSvc -StartupType Manual
       }
       if (!(Get-Service BalloonService -ErrorAction SilentlyContinue)) {
           & (Join-Path $tools 'blnsvr.exe') -i
@@ -359,8 +372,15 @@ provisioners:
       if ((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks -eq [long](Get-Content (Join-Path $tools 'boot.txt'))) { throw 'Windows did not reboot' }
       $drivers = Get-WindowsDriver -Online | ForEach-Object { Split-Path $_.OriginalFileName -Leaf }
       $expected = Get-Content (Join-Path $tools 'drivers.txt')
-      if ([Environment]::OSVersion.Version.Build -ge 22000) {
-          $expected = 'balloon','netkvm','fwcfg','pvpanic','qemufwcfg','qemupciserial','vioprot','viofs','viogpudo','vioinput','viomem','viorng','vioscsi','vioser','viosock','viostor' | ForEach-Object { "$_.inf" }
+      if (!$expected) { throw 'Empty VirtIO driver manifest' }
+      $os = Get-CimInstance Win32_OperatingSystem
+      # The checked 2k25 and w11 media have the same required INF names.
+      if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -ge 22000) {
+          $required = 'balloon','netkvm','fwcfg','pvpanic','qemufwcfg','qemupciserial','vioprot','viofs','viogpudo','vioinput','viomem','viorng','vioscsi','vioser','viosock','viostor' | ForEach-Object { "$_.inf" }
+          foreach ($inf in $required) {
+              if ($expected -notcontains $inf) { throw "Missing VirtIO media driver: $inf" }
+          }
+          $expected = $required
       }
       foreach ($inf in $expected) {
           if ($drivers -notcontains $inf) { throw "Missing VirtIO driver: $inf" }
@@ -384,6 +404,19 @@ provisioners:
       }
       if (!(Get-NetTCPConnection -State Listen -LocalPort 22 | Where-Object OwningProcess -eq (Get-CimInstance Win32_Service -Filter "Name='sshd'").ProcessId)) {
           throw 'sshd is not listening on port 22 after reboot'
+      }
+      if ($os.ProductType -ne 1) {
+          if ((Get-LocalUser Administrator).Enabled) { throw 'Built-in Administrator still enabled' }
+          if ((Get-Service VirtioFsSvc).StartType -ne 'Manual') { throw 'Unexpected VirtioFS startup type' }
+          Get-Service BalloonService | Format-Table -AutoSize
+          foreach ($name in 'sshd','ssh-agent') {
+              $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+              $exe = Join-Path $env:ProgramFiles "OpenSSH\$name.exe"
+              if ($svc.PathName.Trim('"') -ne $exe) { throw "Unexpected $name service path: $($svc.PathName)" }
+              $version = (Get-Item $exe).VersionInfo.ProductVersion
+              if (!$version) { throw "Cannot verify $name version" }
+              Write-Output "$exe = $version"
+          }
       }
       Get-Service VirtioFsSvc,WinFsp.Launcher | Format-Table -AutoSize
       Stop-Transcript

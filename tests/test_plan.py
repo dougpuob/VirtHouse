@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,11 +12,13 @@ from fastapi.testclient import TestClient
 
 from virthouse.build.errors import BuildError
 from virthouse.build.plan import iso_checksum, list_isos, plan_from_iso, unique_name
+from virthouse.build.screen import instrument_hcl
 from virthouse.config.loader import load_config
 from virthouse.config.packer_templates import get_template, match_template
 from admin_app import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SERVER_ISO = '26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso'
 
 
 def _iso(tmp_path: Path, name: str, body: bytes = b"iso") -> Path:
@@ -44,6 +49,40 @@ def test_match_ubuntu_desktop_and_windows_iso_names() -> None:
     assert match_template("windows_10_business_editions.iso").id == "windows-11"
     assert match_template("virtio-win-0.1.266.iso") is None
     assert match_template("random-disc.iso") is None
+
+
+def test_server_iso_detection_and_manual_selection(tmp_path: Path) -> None:
+    cfg = _config(tmp_path)
+    for name in (SERVER_ISO, 'Windows Server 2025.iso', 'WinServer2025_EVAL.iso'):
+        assert match_template(name).id == 'windows-server-2025'
+    for name in ('SERVER_EVAL_x64FRE_en-us.iso', 'Windows_Server_2022.iso', SERVER_ISO.replace('26100', '20348')):
+        assert match_template(name) is None
+    _iso(tmp_path, SERVER_ISO)
+    with pytest.raises(BuildError, match='virtio-win'):
+        plan_from_iso(SERVER_ISO, cfg)
+    _iso(tmp_path, 'virtio-win.iso')
+    plan = plan_from_iso(SERVER_ISO, cfg)
+    assert plan.name == 'windows-server-2025-q35'
+    hcl = instrument_hcl(plan.hcl, tmp_path / 'packer.qmp', 5900, plan.extra_qemuargs)
+    assert hcl.count('[ "-cpu", "host" ]') == 1
+    _iso(tmp_path, 'Win11.iso')
+    for iso, template in ((SERVER_ISO, 'windows-11'), ('Win11.iso', 'windows-server-2025')):
+        with pytest.raises(BuildError, match='compatible ISO'):
+            plan_from_iso(iso, cfg, template=template)
+
+
+@pytest.mark.skipif(not shutil.which('packer'), reason='Packer not installed')
+def test_server_packer_syntax(tmp_path: Path) -> None:
+    cfg = _config(tmp_path)
+    _iso(tmp_path, SERVER_ISO)
+    _iso(tmp_path, 'virtio-win.iso')
+    plan = plan_from_iso(SERVER_ISO, cfg)
+    hcl = instrument_hcl(plan.hcl, tmp_path / 'packer.qmp', 5900, plan.extra_qemuargs)
+    (tmp_path / 'template.pkr.hcl').write_text(hcl, encoding='utf-8')
+    for name, text in plan.files.items():
+        (tmp_path / name).write_text(text, encoding='utf-8')
+    subprocess.run(['packer', 'validate', '-syntax-only', 'template.pkr.hcl'], cwd=tmp_path,
+                   env={**os.environ, 'CHECKPOINT_DISABLE': '1'}, timeout=15, check=True)
 
 
 def test_list_isos_skips_virtio_win_and_attaches_recipes(tmp_path: Path) -> None:
@@ -129,7 +168,7 @@ def test_plan_windows_attaches_virtio_and_autounattend(tmp_path: Path) -> None:
     assert ["-device", "ide-hd,drive=satahd,bus=ide.3"] in planned.extra_qemuargs
 
 
-@pytest.mark.parametrize('template', ['windows-11', 'windows-11-dev'])
+@pytest.mark.parametrize('template', ['windows-11', 'windows-11-dev', 'windows-server-2025'])
 def test_windows_tools_and_wrong_iso_guard(tmp_path: Path, template: str, build_passwords) -> None:
     cfg = _config(tmp_path)
     wrong = _iso(tmp_path, 'ubuntu-24.04-desktop-amd64.iso')
@@ -137,7 +176,7 @@ def test_windows_tools_and_wrong_iso_guard(tmp_path: Path, template: str, build_
         plan_from_iso(wrong.name, cfg, template=template)
     assert not wrong.with_suffix('.iso.sha256').exists()
     _iso(tmp_path, 'virtio-win.iso')
-    win = _iso(tmp_path, 'windows11_x64.iso')
+    win = _iso(tmp_path, 'renamed.iso' if template == 'windows-server-2025' else 'windows11_x64.iso')
     plan = plan_from_iso(win.name, cfg, template=template)
     assert plan.iso == win.name and plan.template_id == template
     assert 'net_device        = "e1000e"' in plan.hcl
@@ -201,10 +240,15 @@ def test_plan_explicit_windows_template_still_needs_virtio_win(tmp_path: Path) -
 
 def test_os_options_report_windows_driver_status(tmp_path: Path) -> None:
     cfg = _config(tmp_path)
+    _iso(tmp_path, SERVER_ISO)
     app = create_app(config=cfg)
     with TestClient(app) as client:
         options = {item["id"]: item for item in client.get("/api/v1/isos/os-options").json()}
-        assert set(options) == {"ubuntu-24.04-desktop", "ubuntu-24.04-server", "windows-11", "windows-11-dev"}
+        assert set(options) == {"ubuntu-24.04-desktop", "ubuntu-24.04-server", "windows-11", "windows-11-dev", "windows-server-2025"}
+        server = options['windows-server-2025']
+        assert server['os'] != options['windows-11']['os']
+        assert server['needs_virtio_win'] and not server['virtio_win_available']
+        assert client.get('/api/v1/isos').json()[0]['recipe_id'] == server['id']
         assert options["windows-11-dev"]["needs_virtio_win"] is True
         assert options["windows-11"]["needs_virtio_win"] is True
         assert options["windows-11"]["virtio_win_available"] is False
@@ -213,6 +257,7 @@ def test_os_options_report_windows_driver_status(tmp_path: Path) -> None:
     with TestClient(app) as client:
         options = {item["id"]: item for item in client.get("/api/v1/isos/os-options").json()}
         assert options["windows-11"]["virtio_win_available"] is True
+        assert options['windows-server-2025']['virtio_win_available'] is True
 
 
 def test_api_starts_with_explicit_template(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

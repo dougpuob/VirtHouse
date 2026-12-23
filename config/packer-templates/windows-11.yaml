@@ -3,7 +3,7 @@
 
 id: windows-11
 title: Windows 10/11
-iso_match: '(?i)(?:^|[^a-z0-9])(?:windows|win)[-_ ]?(?:10|11|server)'
+iso_match: '(?i)(?:^|[^a-z0-9])(?:windows|win)[-_ ]?(?:10|11)'
 
 name: windows-q35
 vm_name: windows-q35.qcow2

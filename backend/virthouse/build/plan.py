@@ -126,7 +126,7 @@ def list_os_options(isos_dir: str | Path) -> list[OsOption]:
             OsOption(
                 id=template.id,
                 title=template.title,
-                os="Windows" if windows else "Linux",
+                os=_os_kind("", template),
                 default_name=template.name or template.id,
                 needs_virtio_win=windows,
                 virtio_win_available=virtio if windows else True,
@@ -170,7 +170,7 @@ def plan_from_iso(
             )
     if chosen:
         detected = match_template(iso_name)
-        if detected and detected.is_windows != selected.is_windows:
+        if detected and _os_kind(iso_name, detected) != _os_kind(iso_name, selected):
             raise BuildError(f"ISO {iso_name} matches {detected.title}, not {selected.title}. Choose a compatible ISO.")
     template = _with_firmware(selected)
     template = bind_build_passwords(template)
@@ -203,6 +203,9 @@ def _render_plan(template: PackerTemplate, work: Path, leaf: str, iso_name: str,
     if _is_windows(template):
         if virtio is None:
             raise BuildError(VIRTIO_WIN_HINT)
+        if template.id == "windows-server-2025":
+            # Server 2025 WinPE resets after Loading files on QEMU's default CPU.
+            extra_qemuargs.append(["-cpu", "host"])
         # Windows 11 24H2 Setup rejects the virtio storage driver when it is loaded
         # automatically (DriverPaths or drvload), so install onto a SATA (AHCI) disk,
         # which Windows supports out of the box. Keep the same controller at runtime.
@@ -337,6 +340,8 @@ def _is_windows(template: PackerTemplate) -> bool:
 
 def _os_kind(filename: str, template: PackerTemplate | None) -> str:
     if template is not None:
+        if template.id == "windows-server-2025":
+            return "Windows Server 2025"
         return "Windows" if _is_windows(template) else "Linux"
     if re.search(r"win(?:dows)?", filename, re.I):
         return "Windows"

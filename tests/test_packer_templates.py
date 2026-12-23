@@ -120,6 +120,27 @@ def test_list_templates_includes_ubuntu_desktop() -> None:
     assert "windows-11" in ids
 
 
+def test_server_2025_answer_and_provisioners() -> None:
+    from xml.etree import ElementTree
+
+    server = get_template('windows-server-2025')
+    assert server.floppy_files == server.cd_files
+    xml = server.floppy_files['Autounattend.xml']
+    root = ElementTree.fromstring(xml)
+    assert root.findtext('.//{*}MetaData/{*}Key') == '/IMAGE/INDEX'
+    assert root.findtext('.//{*}MetaData/{*}Value') == '2'
+    assert root.findtext('.//{*}InstallTo/{*}DiskID') == '0'
+    assert 'ProductKey' not in xml and 'LabConfig' not in xml
+    assert len(root.findall('.//{*}LocalAccount')) == 1
+    for tag in ('AutoLogon', 'LocalAccount'):
+        assert root.findtext(f'.//{{*}}{tag}/{{*}}Password/{{*}}Value') == server.password
+    assert 'Disable-LocalUser Administrator' in xml
+    assert server.provisioners == get_template('windows-11-dev').provisioners
+    scripts = '\n'.join(step.get('script', '') for step in server.provisioners)
+    assert '$os.ProductType' in scripts and "'2k25'" in scripts
+    assert 'Empty VirtIO driver manifest' in scripts
+
+
 def test_get_template_by_id() -> None:
     template = get_template("ubuntu-24.04-desktop")
     assert template.title == "Ubuntu 24.04 Desktop"
