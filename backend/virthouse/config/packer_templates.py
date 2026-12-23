@@ -148,19 +148,20 @@ def list_templates(directory: str | Path | None = None) -> list[PackerTemplate]:
 
 def match_template(filename: str, directory: str | Path | None = None) -> PackerTemplate | None:
     """Return the first template whose iso_match fits this ISO file name."""
-    stem = Path(filename).stem
-    name = Path(filename).name
-    for item in list_templates(directory):
-        pattern = (item.iso_match or "").strip()
-        if not pattern:
-            continue
-        try:
-            compiled = re.compile(pattern, re.IGNORECASE)
-        except re.error:
-            continue
-        if compiled.search(stem) or compiled.search(name):
-            return item
-    return None
+    return next((t for t in list_templates(directory) if matches_iso(t, filename)), None)
+
+
+def matches_iso(template: PackerTemplate, filename: str) -> bool:
+    """Multiple templates can match the same installer, including duplicates."""
+    pattern = template.iso_match.strip()
+    if not pattern:
+        return False
+    try:
+        compiled = re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return False
+    path = Path(filename)
+    return bool(compiled.search(path.stem) or compiled.search(path.name))
 
 
 def get_template(template_id: str, directory: str | Path | None = None) -> PackerTemplate:

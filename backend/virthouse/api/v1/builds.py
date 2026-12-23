@@ -102,7 +102,10 @@ async def start_build(body: BuildRequest, request: Request, config: ConfigDep) -
     template_id = body.template.strip()
     managed_ssh = None
     if body.iso.strip():
-        planned = plan_from_iso(body.iso, config, name=body.name or None, template=body.template or None)
+        planned = plan_from_iso(
+            body.iso, config, name=body.name or None, template=body.template or None,
+            overrides=body.overrides, driver_iso=body.driver_iso, template_revision=body.template_revision,
+        )
         name = planned.name
         hcl = planned.hcl
         files = planned.files

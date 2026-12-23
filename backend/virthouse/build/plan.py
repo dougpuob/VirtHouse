@@ -9,6 +9,7 @@ from pathlib import Path
 
 from virthouse.build.errors import BuildError
 from virthouse.build.hcl import render_hcl
+from virthouse.build.models import InstallOverrides
 from virthouse.build.noprompt import noprompt_iso
 from virthouse.build.screen import safe_name
 from virthouse.build.build_passwords import bind_build_passwords
@@ -20,6 +21,7 @@ from virthouse.config.packer_templates import (
     get_template,
     list_templates,
     match_template,
+    matches_iso,
 )
 
 OVMF_CODE = (
@@ -48,6 +50,7 @@ class IsoItem:
     os: str
     recipe_id: str | None = None
     recipe_title: str | None = None
+    recipe_ids: list[str] = field(default_factory=list)
     sha256: str = ""
     login: str = ""
 
@@ -62,6 +65,9 @@ class OsOption:
     default_name: str
     needs_virtio_win: bool = False
     virtio_win_available: bool = True
+    driver_isos: list[str] = field(default_factory=list)
+    defaults: dict[str, str] = field(default_factory=dict)
+    revision: str = ""
 
 
 @dataclass
@@ -95,11 +101,13 @@ def list_isos(isos_dir: str | Path) -> list[IsoItem]:
     root = Path(isos_dir).expanduser()
     if not root.is_dir():
         return []
+    templates = list_templates()
     items: list[IsoItem] = []
     for path in sorted(root.glob("*.iso")):
         if not path.is_file() or path.name.startswith("virtio-win"):
             continue
-        template = match_template(path.name)
+        matches = [t for t in templates if matches_iso(t, path.name)]
+        template = matches[0] if matches else None
         items.append(
             IsoItem(
                 name=path.name,
@@ -108,6 +116,7 @@ def list_isos(isos_dir: str | Path) -> list[IsoItem]:
                 title=_title(path.name, template),
                 os=_os_kind(path.name, template),
                 recipe_id=template.id if template else None,
+                recipe_ids=[t.id for t in matches],
                 recipe_title=template.title if template else None,
                 login=template.username if template else "",
             )
@@ -116,9 +125,28 @@ def list_isos(isos_dir: str | Path) -> list[IsoItem]:
     return items
 
 
+def _template_revision(template: PackerTemplate) -> str:
+    # Include inherited settings so a shared file change also invalidates a review.
+    return hashlib.sha256(template.model_dump_json().encode()).hexdigest()
+
+
+def _install_defaults(template: PackerTemplate) -> dict[str, str]:
+    values = {key: getattr(template, key) for key in InstallOverrides.model_fields}
+    fallbacks = {
+        "disk_size": "40960M", "machine_type": "q35", "firmware": "bios",
+        "disk_interface": "virtio", "net_device": "virtio-net", "boot_wait": "10s",
+        "timeout": "5m", "shutdown_timeout": "5m",
+    }
+    for key, fallback in fallbacks.items():
+        values[key] = values[key] or fallback
+    if template.is_windows:
+        values["disk_interface"] = "sata"  # Explicit QEMU drive in _render_plan.
+    return values
+
+
 def list_os_options(isos_dir: str | Path) -> list[OsOption]:
     """Return the operating systems the Builder offers, with Windows driver status."""
-    virtio = virtio_win_available(isos_dir)
+    drivers = list(_driver_discs(Path(isos_dir).expanduser()))
     options: list[OsOption] = []
     for template in list_templates():
         windows = _is_windows(template)
@@ -129,7 +157,10 @@ def list_os_options(isos_dir: str | Path) -> list[OsOption]:
                 os=_os_kind("", template),
                 default_name=template.name or template.id,
                 needs_virtio_win=windows,
-                virtio_win_available=virtio if windows else True,
+                virtio_win_available=bool(drivers) or not windows,
+                driver_isos=drivers if windows else [],
+                defaults=_install_defaults(template),
+                revision=_template_revision(template),
             )
         )
     return options
@@ -140,6 +171,10 @@ def plan_from_iso(
     config: SystemConfig,
     name: str | None = None,
     template: str | None = None,
+    *,
+    overrides: InstallOverrides | None = None,
+    driver_iso: str = "",
+    template_revision: str = "",
 ) -> PlannedBuild:
     """Build the Packer template, checksum, and extra files for this ISO.
 
@@ -172,7 +207,20 @@ def plan_from_iso(
         detected = match_template(iso_name)
         if detected and _os_kind(iso_name, detected) != _os_kind(iso_name, selected):
             raise BuildError(f"ISO {iso_name} matches {detected.title}, not {selected.title}. Choose a compatible ISO.")
-    template = _with_firmware(selected)
+    if template_revision and template_revision != _template_revision(selected):
+        raise BuildError("The template changed. Reload Templates and review the settings again.")
+    changes = overrides.model_dump(exclude_none=True) if overrides else {}
+    if selected.is_windows and changes.keys() & {"disk_interface", "machine_type", "firmware"}:
+        raise BuildError("Windows uses the template's machine and firmware with a fixed SATA disk.")
+    if driver_iso and not selected.is_windows:
+        raise BuildError("A driver ISO can only be selected for Windows.")
+    driver = None
+    if selected.is_windows:
+        drivers = _driver_discs(isos)
+        driver = drivers.get(driver_iso) if driver_iso else next(iter(drivers.values()), None)
+        if not driver:
+            raise BuildError("Selected driver ISO is no longer available." if driver_iso else VIRTIO_WIN_HINT)
+    template = _with_firmware(selected.model_copy(update={k: str(v) for k, v in changes.items()}))
     template = bind_build_passwords(template)
     checksum = iso_checksum(iso_path)
     work = Path(config.paths.work).expanduser().resolve()
@@ -185,7 +233,7 @@ def plan_from_iso(
             boot_iso = rebuilt
             boot_checksum = iso_checksum(rebuilt)
     leaf = unique_name(work, name.strip() if name and name.strip() else template.name or Path(iso_name).stem)
-    return _render_plan(template, work, leaf, iso_name, checksum, boot_iso, boot_checksum, _find_virtio_win(isos) if template.is_windows else None)
+    return _render_plan(template, work, leaf, iso_name, checksum, boot_iso, boot_checksum, driver)
 
 
 def preview_plan(template: PackerTemplate, config: SystemConfig) -> PlannedBuild:
@@ -315,17 +363,16 @@ def _first_file(candidates: tuple[str, ...]) -> str:
 
 def virtio_win_available(isos_dir: str | Path) -> bool:
     """True when a virtio-win driver disc is available for Windows installs."""
-    return _find_virtio_win(Path(isos_dir).expanduser()) is not None
+    return bool(_driver_discs(Path(isos_dir).expanduser()))
 
 
-def _find_virtio_win(isos_dir: Path) -> Path | None:
-    matches = sorted(path for path in isos_dir.glob("virtio-win*.iso") if path.is_file())
-    if matches:
-        return matches[0]
+def _driver_discs(isos_dir: Path) -> dict[str, Path]:
+    # Only host-discovered filenames may be selected. Never accept a client path.
+    discs = {p.name: p for p in sorted(isos_dir.glob("virtio-win*.iso")) if p.is_file()}
     packaged = Path("/usr/share/virtio-win/virtio-win.iso")
     if packaged.is_file():
-        return packaged
-    return None
+        discs.setdefault(packaged.name, packaged)
+    return discs
 
 
 def _title(filename: str, template: PackerTemplate | None) -> str:
