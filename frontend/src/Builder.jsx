@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Button,
@@ -11,7 +11,6 @@ import {
   List,
   Modal,
   Popconfirm,
-  Radio,
   Space,
   Tag,
   Tooltip,
@@ -39,7 +38,6 @@ import PackRun, {
 
 const { Paragraph, Text, Title } = Typography;
 
-const VIRTIO_WIN_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/";
 const ACTIVE_VM_STATES = new Set(["pending", "starting", "booting", "ready"]);
 
 function imageSize(bytes) {
@@ -53,277 +51,6 @@ function runDurationText(run) {
   const ms = Date.parse(run.finished_at) - Date.parse(run.started_at);
   if (!Number.isFinite(ms) || ms < 0) return "";
   return formatDuration(ms);
-}
-
-function matchingIso(isos, options, template) {
-  const exact = isos.find(item => item.recipe_id === template);
-  if (exact) return exact;
-  const target = options.find(item => item.id === template);
-  if (!target) return null;
-  const compatible = isos.filter(iso => options.some(item => item.id === iso.recipe_id && item.os === target.os));
-  return compatible.length === 1 ? compatible[0] : null;
-}
-
-function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onOpenReady }) {
-  const [isoName, setIsoName] = useState("");
-  const [osId, setOsId] = useState("");
-  const [osTouched, setOsTouched] = useState(false);
-  const [imageName, setImageName] = useState("");
-  const [seedBanner, setSeedBanner] = useState("");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const [note, setNote] = useState("");
-  const seeded = useRef(false);
-  const fromTemplate = useRef(false);
-
-  useEffect(() => {
-    if (!seed || !options.length || !isos.length) return;
-    seeded.current = true;
-    fromTemplate.current = Boolean(seed.template && !seed.iso);
-    const source = isos.find(item => item.name === seed.iso);
-    const detected = options.find(item => item.id === source?.recipe_id);
-    const requested = options.find(item => item.id === seed.template);
-    if (seed.template && (!source || (detected && requested && detected.os !== requested.os))) {
-      fromTemplate.current = true;
-      setIsoName(matchingIso(isos, options, seed.template)?.name || "");
-    } else if (source) {
-      setIsoName(source.name);
-      setOsTouched(Boolean(seed.template));
-    }
-    if (seed.template) {
-      setOsId(seed.template);
-      setOsTouched(true);
-    }
-    if (seed.name) {
-      setImageName(seed.name);
-      setAdvancedOpen(true);
-    }
-    if (seed.reason === "retry") {
-      setSeedBanner("Pre-filled from failed install \"" + (seed.name || "previous") + "\". Adjust options if needed and click Start Install.");
-    } else if (seed.reason === "rebuild") {
-      setSeedBanner("Rebuilding \"" + (seed.name || "image") + "\". A fresh work directory will be used.");
-    } else if (seed.iso) {
-      setSeedBanner("Pre-filled from ISO library: " + seed.iso);
-    } else {
-      setSeedBanner("");
-    }
-    setNote("");
-    onSeedConsumed?.();
-  }, [seed, isos, options]);
-
-  useEffect(() => {
-    if (seed || (isoName && isos.some((item) => item.name === isoName))) return;
-    if (fromTemplate.current || (seeded.current && isoName)) return;
-    if (isos.length) setIsoName(isos[0].name);
-  }, [isos, isoName, seed]);
-
-  const iso = isos.find((item) => item.name === isoName) || null;
-
-  useEffect(() => {
-    if (osTouched || seed?.template) return;
-    setOsId(iso && iso.recipe_id ? iso.recipe_id : "");
-  }, [iso && iso.name, iso && iso.recipe_id, osTouched]);
-
-  const os = options.find((item) => item.id === osId) || null;
-  const installing = runs.some((item) => item.status === "running");
-  const needsDrivers = Boolean(os && os.needs_virtio_win && !os.virtio_win_available);
-  const detected = iso && iso.recipe_id ? options.find((item) => item.id === iso.recipe_id) : null;
-  const mismatch = detected && os && detected.os !== os.os;
-
-  async function startInstall() {
-    if (!iso || !os || mismatch || needsDrivers || installing || starting) return;
-    setStarting(true);
-    setNote("");
-    try {
-      const response = await fetch("/api/v1/builds", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          iso: iso.name,
-          template: os.id,
-          name: imageName.trim(),
-        }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        setNote(typeof body.detail === "string" ? body.detail : "The install could not be started.");
-        return;
-      }
-      setImageName("");
-      setSeedBanner("");
-      onStarted(body);
-    } catch (_err) {
-      setNote("The install could not be started.");
-    } finally {
-      setStarting(false);
-    }
-  }
-
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, width: "100%" }}>
-      {seedBanner ? (
-        <Alert
-          type="info"
-          showIcon
-          closable
-          onClose={() => setSeedBanner("")}
-          message={seedBanner}
-        />
-      ) : null}
-
-      <Card size="small" title={<span><Tag color="orange">1</Tag>Select an ISO image</span>}>
-        {isos.length ? (
-          <List
-            dataSource={isos}
-            renderItem={(item) => {
-              const active = iso && iso.name === item.name;
-              const match = item.recipe_id ? options.find((option) => option.id === item.recipe_id) : null;
-              return (
-                <List.Item
-                  style={{
-                    cursor: "pointer",
-                    padding: "10px 12px",
-                    borderRadius: 6,
-                    background: active ? "#fff4e6" : undefined,
-                  }}
-                  onClick={() => {
-                    setIsoName(item.name);
-                    if (!fromTemplate.current) setOsTouched(false);
-                    setNote("");
-                  }}
-                >
-                  <Radio checked={Boolean(active)} />
-                  <List.Item.Meta
-                    style={{ marginLeft: 12 }}
-                    title={item.title || item.name}
-                    description={<>{item.title && item.title !== item.name && <div>{item.name}</div>}
-                      {match ? "Detected: " + match.title : "Operating system not detected from file name"}</>}
-                  />
-                  <Text type="secondary">{imageSize(item.bytes)}</Text>
-                </List.Item>
-              );
-            }}
-          />
-        ) : (
-          <Empty description="No ISO images yet. Copy an ISO file into the ISO directory, then come back here." />
-        )}
-      </Card>
-
-      <Card size="small" title={<span><Tag color="orange">2</Tag>Select the Packer template</span>}>
-        <Radio.Group
-          value={osId || undefined}
-          onChange={(event) => {
-            setOsId(event.target.value);
-            const next = options.find(item => item.id === event.target.value);
-            if (!iso || (detected && detected.os !== next?.os)) {
-              fromTemplate.current = true;
-              setIsoName(matchingIso(isos, options, event.target.value)?.name || "");
-            }
-            setOsTouched(true);
-            setNote("");
-          }}
-          style={{ display: "flex", flexWrap: "wrap", gap: 12 }}
-        >
-          {options.map((option) => (
-            <Radio.Button key={option.id} value={option.id} style={{ height: "auto", padding: "8px 16px" }}>
-              <Space direction="vertical" size={0}>
-                <Text strong>{option.title}</Text>
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {detected && detected.id === option.id ? "Matches selected ISO" : option.os}
-                </Text>
-              </Space>
-            </Radio.Button>
-          ))}
-        </Radio.Group>
-        {mismatch && <Alert type="error" message={`Selected ISO is ${detected.os}. Choose a ${os.os} ISO for this template.`} />}
-        {!iso && os && <Alert type="info" message={`Choose a ${os.os} ISO for this template.`} />}
-        {iso && !os ? (
-          <Alert type="info" showIcon style={{ marginTop: 12 }} message="Choose which operating system this ISO installs." />
-        ) : null}
-        {needsDrivers ? (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginTop: 12 }}
-            message="Windows needs the virtio-win driver disc"
-            description={(
-              <span>
-                Copy <Text code>virtio-win.iso</Text> into the ISO directory so Windows can see its disk during setup.{" "}
-                Download it from <a href={VIRTIO_WIN_URL} target="_blank" rel="noreferrer">Fedora virtio-win</a>.
-              </span>
-            )}
-          />
-        ) : null}
-      </Card>
-
-      <Collapse
-        ghost
-        activeKey={advancedOpen ? ["advanced"] : []}
-        onChange={(keys) => setAdvancedOpen(keys.length > 0)}
-        items={[{
-          key: "advanced",
-          label: "Advanced options",
-          children: (
-            <Space direction="vertical" size={12} style={{ maxWidth: 440, width: "100%" }}>
-              <div>
-                <Text>Image name</Text>
-                <Input
-                  value={imageName}
-                  placeholder={os ? os.default_name : "auto"}
-                  onChange={(event) => setImageName(event.target.value)}
-                  style={{ marginTop: 4 }}
-                />
-                <Paragraph type="secondary" style={{ marginTop: 4, marginBottom: 0, fontSize: 12 }}>
-                  Optional. Leave blank to use the default name ({os ? os.default_name : "auto"}).
-                </Paragraph>
-              </div>
-            </Space>
-          ),
-        }]}
-      />
-
-      {note ? <Alert type="error" showIcon message={note} /> : null}
-
-      <Space wrap align="center">
-        <Button
-          type="primary"
-          size="large"
-          icon={<PlusOutlined />}
-          loading={starting}
-          disabled={!iso || !os || !!mismatch || installing || needsDrivers}
-          onClick={startInstall}
-        >
-          Start Install
-        </Button>
-        {iso && os ? (
-          <Text type="secondary">
-            Installs {os.title} from {iso.name} unattended (typically 6–40 min).
-          </Text>
-        ) : null}
-      </Space>
-
-      <Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12 }}>
-        Finished images move automatically to{" "}
-        <Button type="link" size="small" style={{ padding: 0 }} onClick={onOpenReady}>VM Images</Button>.
-        Failed or cancelled installs are kept in Failed &amp; cancelled so you can inspect screenshots and retry.
-      </Paragraph>
-    </div>
-  );
-}
-
-function InstallingView({runs, onTask, ...formProps}) {
-  const active = runs.find(run => run.status === "running");
-  return (
-    <div>
-      <Title level={4} style={{ marginTop: 0 }}>Workbench</Title>
-      {active && (
-        <Alert type="info" showIcon style={{marginBottom:16}}
-          message={active.name+" is running. You can prepare another install here and start it when this task finishes."}
-          action={<Button onClick={()=>onTask(active)}>View task</Button>} />
-      )}
-      <InstallForm {...formProps} runs={runs}/>
-    </div>
-  );
 }
 
 function FailureDetail({ item, options, isos, busyId, onRetry, onRemove }) {
@@ -558,7 +285,7 @@ function FailureView({ runs, catalog, options, isos, onRetry, onRefresh, onOpenI
         name: b.name,
         status: b.status,
         iso: "",
-        template: "",
+        template: b.template_id || "",
         finishedAt: "",
         shots: [],
         log: [],
@@ -1056,19 +783,14 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
 }
 
 export default function Builder({
-  onStarted,
-  onTask,
+  install,
   section,
   catalog,
   shelf,
   runs,
   vms,
   host,
-  seed,
-  onOpen,
-  onSeed,
   onRefresh,
-  onSeedConsumed,
   onLaunchVm,
 }) {
   const [options, setOptions] = useState([]);
@@ -1087,11 +809,6 @@ export default function Builder({
     };
   }, [shelf.isos.length]);
 
-  function openWithSeed(nextSeed) {
-    onSeed?.(nextSeed);
-    onOpen?.("builder-installing");
-  }
-
   if (section === "failure") {
     return (
       <FailureView
@@ -1099,9 +816,9 @@ export default function Builder({
         catalog={catalog}
         options={options}
         isos={isos}
-        onRetry={openWithSeed}
+        onRetry={install}
         onRefresh={onRefresh}
-        onOpenInstalling={() => onOpen?.("builder-installing")}
+        onOpenInstalling={() => install(null)}
       />
     );
   }
@@ -1116,23 +833,10 @@ export default function Builder({
         options={options}
         isos={isos}
         onLaunchVm={onLaunchVm}
-        onRebuild={openWithSeed}
+        onRebuild={install}
         onRefresh={onRefresh}
-        onOpenInstalling={() => onOpen?.("builder-installing")}
+        onOpenInstalling={() => install(null)}
       />
     );
   }
-
-  return (
-    <InstallingView
-      isos={isos}
-      options={options}
-      runs={runs}
-      seed={seed}
-      onSeedConsumed={onSeedConsumed}
-      onStarted={onStarted}
-      onTask={onTask}
-      onOpenReady={() => onOpen?.("builder-ready")}
-    />
-  );
 }

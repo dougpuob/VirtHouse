@@ -67,13 +67,16 @@ def test_home_page_is_served() -> None:
     assert page.status_code == 200
     assert script.status_code == 200
     text = page.text + script.text
+    assert "Workbench" not in text
+    assert "Packer Templates" not in text
     for label in (
         "Launch RVM",
         "Overview",
         "Machines",
-        "Workbench",
+        "VMFORGE",
         "ISO Files",
-        "Packer Templates",
+        "Templates",
+        "Start Install",
         "History",
         "Install",
         "VM Images",

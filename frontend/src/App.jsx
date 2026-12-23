@@ -4,7 +4,8 @@ import { HddOutlined, ClusterOutlined, KeyOutlined, UserOutlined, ReadOutlined, 
 import { AccessGate, Tokens, Users } from "./Access.jsx";
 import Devices from "./Devices.jsx";
 import PeerHosts from "./PeerHosts.jsx";
-import { Media, Templates } from "./Library.jsx";
+import { Media } from "./Library.jsx";
+import Templates from "./Templates.jsx";
 import Machines from "./Machines.jsx";
 import { formatUptime, withVmStarts } from "./vmUptime.mjs";
 import PackRun from "./PackRun.jsx";
@@ -64,7 +65,6 @@ const MODE_TO_HASH = {
   templates: "#templates",
   machines: "#machines",
   dashboard: "#dashboard",
-  "builder-installing": "#builder/installing",
   "builder-failure": "#builder/failure",
   "builder-ready": "#builder/ready",
   resource: "#resource",
@@ -81,7 +81,7 @@ const MODE_TO_HASH = {
 function parseHash(rawHash) {
   const clean = (rawHash || "").replace(/^#/, "").trim().toLowerCase();
   if (/^builder\/tasks\/[a-z0-9_-]+$/.test(clean)) return clean;
-  if (clean === "builder/installing" || clean === "builder") return "builder-installing";
+  if (clean === "builder/installing" || clean === "builder") return "templates";
   if (clean === "builder/failure") return "builder-failure";
   if (clean === "builder/ready") return "builder-ready";
   if (clean === "templates") return "templates";
@@ -98,19 +98,18 @@ function parseHash(rawHash) {
 }
 
 function normalizeMode(next) {
-  if (next === "creating" || next === "builder") return "builder-installing";
+  if (next === "creating" || next === "builder" || next === "builder-installing") return "templates";
   if (next === "dump") return "builder-ready";
   return next;
 }
 
 function builderSectionOf(mode) {
   if (mode === "builder-failure") return "failure";
-  if (mode === "builder-ready") return "ready";
-  return "installing";
+  return "ready";
 }
 
 function isBuilderMode(mode) {
-  return mode === "builder-installing" || mode === "builder-failure" || mode === "builder-ready";
+  return mode === "builder-failure" || mode === "builder-ready";
 }
 
 function libraryLabel(name, count) {
@@ -371,14 +370,13 @@ function Workspace({ session, setSession, logout, expired }) {
       children: [
         { key: "builder-ready", label: libraryLabel("VM Images", readyCount) },
         { key: "iso", label: libraryLabel("ISO Files", data.shelf.isos.length) },
-        { key: "templates", label: "Packer Templates" },
       ],
     },
     {
       type: "group",
       label: "VMFORGE",
       children: [
-        { key: "builder-installing", label: "Workbench" },
+        { key: "templates", label: "Templates" },
         ...data.packs.map(run=>{
           const [color,label]={
             running:["#65e1c6","Running"], done:["#94d6ff","Done"],
@@ -428,7 +426,7 @@ function Workspace({ session, setSession, logout, expired }) {
   };
   function install(draft) {
     setSeed(draft);
-    openPage("builder-installing");
+    openPage("templates");
   }
 
   async function launchVmFromImage(spec) {
@@ -557,7 +555,12 @@ function Workspace({ session, setSession, logout, expired }) {
                       refresh={() => setMenuTick((v) => v + 1)}
                     />
                   )}
-                  {mode === "templates" && <Templates install={install} dirtyRef={templateDirty} />}
+                  {mode === "templates" && (
+                    <Templates dirtyRef={templateDirty} isos={data.shelf.isos}
+                        runs={data.packs} seed={seed} onSeedConsumed={() => setSeed(null)}
+                        onStarted={taskStarted} onTask={openTask}
+                        refresh={() => setMenuTick(value => value + 1)} />
+                  )}
                   {mode === "devices" && <Devices />}
                   {mode === "dashboard" ? (
                     <DashboardView
@@ -585,7 +588,7 @@ function Workspace({ session, setSession, logout, expired }) {
                       onOpenImages={()=>openPage("builder-ready")}
                       onOpenFailures={()=>openPage("builder-failure")}/>
                     : <Alert type="info" message={data.tasksLoaded ? "Task unavailable. It may have been deleted or the service restarted." : "Loading task…"}
-                        action={<Button onClick={()=>openPage("builder-installing")}>Workbench</Button>}/>)}
+                        action={<Button onClick={()=>openPage("templates")}>Templates</Button>}/>)}
                   {isBuilderMode(mode) ? (
                     <Builder
                       section={builderSectionOf(mode)}
@@ -594,13 +597,8 @@ function Workspace({ session, setSession, logout, expired }) {
                       runs={data.packs}
                       vms={data.vms}
                       host={data.host}
-                      seed={seed}
-                      onStarted={taskStarted}
-                      onTask={openTask}
-                      onOpen={openPage}
-                      onSeed={setSeed}
+                      install={install}
                       onRefresh={() => setMenuTick((value) => value + 1)}
-                      onSeedConsumed={() => setSeed(null)}
                       onLaunchVm={launchVmFromImage}
                     />
                   ) : null}
@@ -610,10 +608,7 @@ function Workspace({ session, setSession, logout, expired }) {
                       config={data.config}
                       shelf={data.shelf}
                       onOpen={openPage}
-                      onTemplate={(draft) => {
-                        setSeed(draft);
-                        openPage("builder-installing");
-                      }}
+                      onTemplate={install}
                     />
                   ) : null}
                 </div>

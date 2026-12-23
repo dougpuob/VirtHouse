@@ -1,0 +1,73 @@
+.template-grid.installing { grid-template-rows:minmax(0,1fr) auto; row-gap:0 }
+.installing aside { border-radius:10px 10px 0 0; border-bottom:none }
+.install-actions.template-panel { grid-column:1; grid-row:2; border-radius:0 0 10px 10px; padding:16px; gap:10px; text-align:center }
+.install-actions small, .install-main small { font-size:12px; color:#60718a; font-weight:400 }
+.install-actions .anticon-check-circle { color:#14825e; margin-right:6px }
+/* Shared by the launch control and the confirmation dialog rendered outside the panel. */
+.ant-btn.start-install.ant-btn-primary {
+  font-weight:600;
+  padding-inline:20px;
+  box-shadow:none;
+}
+.ant-btn.start-install.ant-btn-primary:enabled { background:#087a55; color:white; border-color:transparent }
+.ant-btn.start-install.ant-btn-primary:enabled:hover { background:#07855c }
+.ant-btn.start-install.ant-btn-primary:enabled:active { background:#055c42 }
+.ant-btn.start-install.ant-btn-primary:focus-visible { outline:3px solid #087a55; outline-offset:3px }
+.ant-btn.start-install.ant-btn-primary:disabled { background:#e3eee9; color:#62776f; border-color:#d2e2db }
+.install-actions .start-install .anticon { font-size:20px }
+.install-actions .ant-btn:not(.start-install) { white-space:normal; min-height:42px; height:auto }
+.installing .template-main { grid-column:2; grid-row:1/3 }
+.install-main .template-header { gap:6px }
+.template-windows, .template-linux { font-size:19px }
+.template-windows { color:#1682d4 }
+.template-linux { color:#d6561f }
+.install-main section {
+  padding:16px 20px 20px;
+  border-bottom:1px solid #e5e9f1;
+  display:grid;
+  gap:12px;
+  grid-template-columns:minmax(0,1fr);
+}
+.install-main section .ant-alert { max-height:none; border-radius:6px }
+.install-main section>.ant-btn-link { justify-self:start }
+.install-main h4 { display:flex; align-items:center; margin:0; gap:8px; font-size:14px }
+.install-main h4 .anticon { color:#5149dd; font-size:16px }
+.install-main input:not([type=radio]),.install-main select,.install-main output {
+  box-sizing:border-box; border:1px solid #ced6e2; border-radius:7px; padding:7px 10px; min-height:34px;
+  width:100%; background:white; font:inherit; line-height:1.4; color:#1b2940; min-width:0;
+}
+.install-main output,.install-main select:disabled { color:#596b84; background:#f7f9fc; overflow-wrap:anywhere }
+.install-main select, .install-discs label, .install-discs input { cursor:pointer }
+.install-main select:disabled { cursor:default }
+.install-main input:focus-visible,.install-main select:focus-visible { outline:2px solid #827bf0; outline-offset:1px }
+.install-discs { display:grid; gap:5px; max-height:200px; overflow:auto }
+.install-discs label { border:1px solid #e0e6ee; border-radius:7px; display:grid; grid-template-columns:auto 1fr auto; gap:10px; align-items:center; padding:9px 12px; cursor:pointer; overflow-wrap:anywhere; font-size:13px }
+.install-discs .picked { background:#f1f2ff; color:#4338ca; border-color:#cbc9f9 }
+.install-discs label:hover { border-color:#a39fea }
+.install-discs input { accent-color:#5149dd; height:15px; width:15px; margin:0 }
+.install-pair,.install-triple { display:grid; gap:12px 16px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.install-triple { grid-template-columns:repeat(3,minmax(0,1fr)) }
+.install-field { display:grid; grid-template-columns:minmax(0,1fr); gap:5px; font-size:13px; color:#445574; align-content:end }
+.install-field span small { color:#5149dd; margin-left:6px }
+.install-review { width:100%; border-collapse:collapse; table-layout:fixed; font-size:13px; text-align:left; overflow-wrap:anywhere }
+.install-review th,.install-review td { padding:10px 12px; border-bottom:1px solid #e0e6ee; text-align:left; font-weight:400 }
+.install-review th:first-child { width:24% }
+.install-review thead { background:#f5f7fb }
+.install-review thead th,.install-review .changed td:last-child { font-weight:600 }
+.install-review tbody th,.install-review td:nth-child(2) { color:#53637e }
+.install-review .changed { background:#f1f2ff }
+.install-review .changed td:last-child { color:#4338ca }
+@container (max-width:740px) {
+  .template-grid.installing { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(280px,1fr) auto; row-gap:8px }
+  .installing aside { border-radius:10px; border-bottom:1px solid #dde2eb }
+  .installing .template-list { max-height:100px }
+  .install-actions.template-panel { grid-row:3; border-radius:10px; padding:8px 12px }
+  .install-actions small { display:none }
+  .installing .template-main { grid-column:1; grid-row:2 }
+  .install-main section { padding:12px }
+  .templates .page-head { gap:6px; margin-bottom:10px }
+}
+@container (max-width:510px) {
+  .install-pair,.install-triple { grid-template-columns:1fr }
+  .install-review th,.install-review td { padding:8px 5px }
+}

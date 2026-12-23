@@ -1,0 +1,117 @@
+.templates {
+  height: calc(100dvh - 80px);
+  min-height: 460px;
+  display: flex;
+  flex-direction: column;
+  color: #1b2940;
+  container-type: inline-size;
+}
+.template-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: clamp(226px, 26%, 320px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 14px;
+  font-size: 14px;
+}
+.template-panel {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #dde2eb;
+  border-radius: 10px;
+  background: white;
+  overflow: hidden;
+}
+.template-row, .template-line, .template-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.template-row { justify-content: space-between; flex-wrap: wrap }
+.template-header, .template-list-head {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border-bottom: 1px solid #e5e9f1;
+}
+.template-header h3, .template-access h3 { margin: 0; font-size: 17px; overflow-wrap: anywhere }
+.template-header .template-hint { overflow-wrap: anywhere }
+.template-header .ant-segmented { padding: 3px; background: #f0f2f7 }
+.template-header .ant-segmented-item-selected { color: #4338ca; font-weight: 600 }
+.template-list-head .ant-input-affix-wrapper { min-height: 36px }
+.template-hint, .template-item small { color: #63718a; font-size: 12px; font-weight: 400 }
+.template-list { overflow: auto; padding: 7px }
+.template-list > p { text-align: center }
+.template-item { padding-right: 6px; border-radius: 7px; color: #293953; margin-bottom: 3px }
+.template-item:hover { background: #f5f6fa }
+.template-item.selected { color: #4338ca; background: #eeefff }
+.template-item > button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  border: 0;
+  cursor: pointer;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 12px 0 12px 10px;
+  overflow-wrap: anywhere;
+}
+.template-item strong { font-weight: 600; font-size: 14px; line-height: 1.4 }
+.template-item small { display: block; margin-top: 3px }
+.template-item .ant-btn { color: inherit; flex-shrink: 0; font-size: 17px }
+.template-dot { flex: none; width: 7px; height: 7px; background: #d97706; border-radius: 50% }
+.template-main > .ant-empty, .template-main > .ant-spin { margin: auto }
+.template-main .ant-alert { flex: none; max-height: 28%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 0 }
+.template-main .ant-alert-content { min-width: 0 }
+.template-body { flex: 1; min-height: 0; overflow: auto }
+.template-raw, .template-block {
+  font: 13px/1.65 Consolas, 'Liberation Mono', monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.template-raw { display: block; width: 100%; height: 100%; padding: 18px; margin: 0; box-sizing: border-box; resize: none; border: none; color: #1b2940 }
+.template-raw:focus { outline: 2px solid #8881ed; outline-offset: -2px }
+.template-fields { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; overflow-wrap: anywhere }
+.template-fields th, .template-fields td { text-align: left; padding: 9px 16px; border-bottom: 1px solid #edf0f5 }
+.template-fields th[scope=rowgroup] { color: #30405c; background: #f6f8fb; font-weight: 600; padding-block: 8px }
+.template-fields th[scope=row] { color: #52627a; font-weight: 500; vertical-align: top; padding-top: 15px }
+.template-fields .ant-select, .template-nested { width: 100%; min-width: 0 }
+.template-fields input, .template-fields textarea { font-size: 13px }
+.template-fields .ant-input:not(.ant-input-affix-wrapper input) { min-height: 30px }
+.template-fields .ant-input-affix-wrapper { min-height: 30px }
+.template-nested { display: grid; gap: 8px }
+.template-nested summary { padding: 6px 0; cursor: pointer; font-weight: 500 }
+.template-subkey { color: #52627a; margin: 6px 0 }
+.template-value, div.template-block { padding: 6px 0; white-space: pre-wrap; min-width: 0 }
+div.template-block { max-height: 320px; overflow: auto; background: #f6f8fb; padding: 10px; border-radius: 6px; width: 100%; box-sizing: border-box }
+.template-dialog, .template-access form { display: grid; gap: 14px; margin-block: 16px; overflow-wrap: anywhere }
+.template-dialog label, .template-access label { display: grid; gap: 6px }
+.template-access { padding: clamp(16px, 5%, 48px); overflow: auto }
+.template-access form { max-width: 410px }
+.template-access p, .template-dialog p { margin: 4px 0 }
+@container (max-width: 740px) {
+  .template-grid { grid-template-columns: 1fr; grid-template-rows: auto minmax(310px, 1fr); gap: 10px }
+  .template-list-head { grid-template-columns: auto minmax(0, 1fr); padding: 8px 12px }
+  .template-list { max-height: 125px; padding-block: 4px }
+  .template-item > button:first-child { padding-block: 6px }
+  .template-header { gap: 8px; padding: 12px }
+  .template-header h3 { font-size: 15px }
+  .template-fields th, .template-fields td { padding-inline: 10px }
+}
+@container (max-width: 480px) {
+  .template-list-head strong, .templates .ant-segmented-item-icon { display: none }
+  .templates .ant-segmented-item-icon + span { margin-inline-start: 0 }
+  .templates .page-head .ant-segmented-item-label { padding-inline: 7px }
+  .template-fields th[scope=row], .template-fields td { display: block; padding: 5px 12px 10px }
+  .template-fields th[scope=row] { border: none; padding-block: 10px 0 }
+  .template-fields tr { display: grid }
+  .template-fields, .template-fields tbody { display: block }
+  .template-fields colgroup { display: none }
+  .template-header .ant-btn { padding-inline: 6px }
+}
