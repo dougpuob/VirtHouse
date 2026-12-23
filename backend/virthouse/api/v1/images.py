@@ -38,6 +38,7 @@ class ImageSettings(BaseModel):
     display_name: str = Field(min_length=1, max_length=128)
     default_cpus: int = Field(strict=True, ge=1)
     default_memory_mb: int = Field(strict=True, ge=1024)
+    auto_destroy_minutes: int | None = Field(default=None, strict=True, ge=0)
 
 
 class ImageError(Exception):
@@ -162,6 +163,8 @@ async def update_image_settings(name: str, body: ImageSettings, request: Request
     item.display_name = label if label != name else ""
     item.default_cpus = body.default_cpus
     item.default_memory_mb = body.default_memory_mb
+    if body.auto_destroy_minutes is not None:
+        item.auto_destroy_minutes = body.auto_destroy_minutes
     save_images(updated, getattr(request.app.state, "images_path", None) or DEFAULT_IMAGES_PATH)
     request.app.state.images = updated
     return _enrich_catalog(updated, Path(config.paths.bases).expanduser().resolve())

@@ -11,6 +11,7 @@ import socket
 import subprocess
 import uuid
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 from virthouse.config.models import SystemConfig
@@ -91,6 +92,8 @@ class VmManager:
         self._specs: dict[str, VmSpec] = {}
         self._procs: dict[str, subprocess.Popen] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._expirations: dict[str, asyncio.Task] = {}
+        self._lifecycle_locks: dict[str, asyncio.Lock] = {}
         self._generations: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._qmp_locks: dict[str, asyncio.Lock] = {}
@@ -207,6 +210,7 @@ class VmManager:
                     device_args = device.args
                 self._records[record.id] = record
                 self._specs[record.id] = spec
+                self._lifecycle_locks[record.id] = asyncio.Lock()
         except VmError as exc:
             self._note(
                 level="error",
@@ -228,8 +232,27 @@ class VmManager:
             raise VmError(str(exc)) from exc
         return record
 
-    async def delete(self, vm_id: str) -> None:
-        record = self.get(vm_id)
+    def _lifecycle_lock(self, vm_id: str) -> asyncio.Lock:
+        # Serialize expiry, manual deletion and reset for this VM only.
+        try:
+            return self._lifecycle_locks[vm_id]
+        except KeyError as exc:
+            raise VmNotFound(f"vm not found: {vm_id}") from exc
+
+    async def _expire(self, vm_id: str, deadline: float) -> None:
+        try:
+            await asyncio.sleep(deadline - asyncio.get_running_loop().time())
+            await self.delete(vm_id, expired=True)
+        except VmNotFound:
+            pass
+        except Exception:
+            logger.exception("auto-destroy vm %s failed", vm_id)
+
+    async def delete(self, vm_id: str, *, expired: bool = False) -> None:
+        async with self._lifecycle_lock(vm_id):
+            record = self.get(vm_id)
+            generation = self._generations.get(vm_id, 0)
+            await self._discard(record)
         logger.info("delete vm %s", vm_id)
         self._note(
             level="information",
@@ -237,18 +260,17 @@ class VmManager:
             subject_kind="vm",
             subject_id=record.id,
             subject_name=record.name,
-            generation=self._generations.get(record.id, 0),
-            message=f"Stopped {record.name} and deleted its overlay.",
+            generation=generation,
+            message=(f"Auto-destroyed {record.name} after {record.auto_destroy_minutes} minutes and deleted its overlay."
+                     if expired else f"Stopped {record.name} and deleted its overlay."),
             detail={"overlay": record.overlay},
         )
-        await self._stop_task(vm_id)
-        await self._stop_process(record)
-        self._delete_files(record)
-        self._records.pop(vm_id, None)
-        self._specs.pop(vm_id, None)
-        self._generations.pop(vm_id, None)
 
     async def reset(self, vm_id: str) -> RuntimeRecord:
+        async with self._lifecycle_lock(vm_id):
+            return await self._reset(vm_id)
+
+    async def _reset(self, vm_id: str) -> RuntimeRecord:
         record = self.get(vm_id)
         if record.device_id:
             raise VmError("End the device job and reserve again to restart.")
@@ -272,7 +294,10 @@ class VmManager:
 
     async def shutdown(self) -> None:
         for vm_id in list(self._records):
-            await self.delete(vm_id)
+            try:
+                await self.delete(vm_id)
+            except VmNotFound:
+                pass  # The timer expired while another VM was stopping.
 
     async def _boot(self, record: RuntimeRecord, spec: VmSpec, base: Path, *, action: str,
                     device_args: tuple[str, ...] = ()) -> None:
@@ -302,6 +327,8 @@ class VmManager:
             )
             self._procs[record.id] = proc
             record.pid = proc.pid
+            record.started_at = datetime.now(timezone.utc)
+            started = asyncio.get_running_loop().time()
         except Exception as exc:
             self._note(
                 level="error",
@@ -334,6 +361,10 @@ class VmManager:
         )
         record.status = "booting"
         self._tasks[record.id] = asyncio.create_task(self._watch(record))
+        # The readiness watcher exits as soon as the guest is ready.
+        if spec.auto_destroy_minutes:
+            deadline = started + spec.auto_destroy_minutes * 60
+            self._expirations[record.id] = asyncio.create_task(self._expire(record.id, deadline))
 
     def _new_record(self, spec: VmSpec) -> RuntimeRecord:
         vm_id = uuid.uuid4().hex[:12]
@@ -349,6 +380,7 @@ class VmManager:
             base_image=spec.base_image,
             cpus=spec.cpus,
             memory_mb=spec.memory_mb,
+            auto_destroy_minutes=spec.auto_destroy_minutes,
             overlay=str(Path(self._config.paths.overlays) / f"{vm_id}.qcow2"),
             qmp_socket=str(Path(self._config.paths.qmp) / f"{vm_id}.sock"),
             qga_socket=str(Path(self._config.paths.qmp) / f"{vm_id}.qga.sock"),
@@ -424,6 +456,7 @@ class VmManager:
                         self.devices.release_vm(record.id)
                     record.status = "failed"
                     record.pid = None
+                    record.started_at = None
                     code = None if proc is None else proc.returncode
                     record.error = _boot_error(record, code)
                     logger.info("vm %s qemu exited", record.id)
@@ -518,8 +551,13 @@ class VmManager:
         self._delete_files(record)
         self._records.pop(record.id, None)
         self._specs.pop(record.id, None)
+        self._generations.pop(record.id, None)
+        self._lifecycle_locks.pop(record.id, None)
 
     async def _stop_task(self, vm_id: str) -> None:
+        expiry = self._expirations.pop(vm_id, None)
+        if expiry is not None and expiry is not asyncio.current_task():
+            expiry.cancel()
         task = self._tasks.pop(vm_id, None)
         if task is None or task is asyncio.current_task():
             return
@@ -542,6 +580,7 @@ class VmManager:
         if record.device_id:
             self.devices.release_vm(record.id)
         record.pid = None
+        record.started_at = None
 
     def _delete_files(self, record: RuntimeRecord) -> None:
         if record.overlay:

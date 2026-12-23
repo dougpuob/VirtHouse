@@ -61,6 +61,9 @@ def test_images_endpoint_leaves_system_config_alone(tmp_path: Path) -> None:
     body = images.json()
     assert body["builds"] == []
     assert body["images"][0]["status"] == "usable"
+    assert body["images"][0]["default_cpus"] == 2
+    assert body["images"][0]["default_memory_mb"] == 4096
+    assert body["images"][0]["auto_destroy_minutes"] == 10
     assert "builds" not in config.json()
     assert "images" not in config.json()
 
@@ -72,9 +75,14 @@ def test_image_settings_preserve_disk_and_build_identity(tmp_path: Path) -> None
     cfg.resources.max_vm_memory_mb = 8192
     app = create_app(config=cfg, images_path=path, manager=_Manager())
     url = "/api/v1/images/ubuntu2404-q35/settings"
-    settings = dict(display_name="Ubuntu Dev", default_cpus=2, default_memory_mb=6144)
+    settings = dict(display_name="Ubuntu Dev", default_cpus=3, default_memory_mb=6144, auto_destroy_minutes=25)
     with TestClient(app) as client:
+        assert client.put(url, json={**settings, "auto_destroy_minutes": 0}).json()["images"][0]["auto_destroy_minutes"] == 0
         assert client.put(url, json=settings).status_code == 200
+        legacy = {k: v for k, v in settings.items() if k != "auto_destroy_minutes"}
+        assert client.put(url, json=legacy).status_code == 200
+        for invalid in (-1, 1.5, True):
+            assert client.put(url, json={**settings, "auto_destroy_minutes": invalid}).status_code == 422
         assert client.put(url, json={**settings, "display_name": "   "}).status_code == 400
         assert client.put(url, json={**settings, "default_cpus": 0}).status_code == 422
         assert client.put(url, json={**settings, "default_memory_mb": 16384}).status_code == 400

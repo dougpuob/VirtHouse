@@ -28,8 +28,9 @@ class UsableImage(BaseModel):
     status: str
     template_id: str = ""
     display_name: str = ""
-    default_cpus: int | None = Field(default=None, ge=1)
-    default_memory_mb: int | None = Field(default=None, ge=1024)
+    default_cpus: int | None = Field(default=2, ge=1)
+    default_memory_mb: int | None = Field(default=4096, ge=1024)
+    auto_destroy_minutes: int = Field(default=10, strict=True, ge=0)
     bytes: int | None = None
     modified_at: str | None = None
 

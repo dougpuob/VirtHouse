@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Collapse,
+  ConfigProvider,
   Empty,
   Input,
   InputNumber,
@@ -15,6 +16,7 @@ import {
   Tag,
   Tooltip,
   Typography,
+  theme,
 } from "antd";
 import {
   CheckCircleOutlined,
@@ -697,6 +699,14 @@ function FailureView({ runs, catalog, options, isos, onRetry, onRefresh, onOpenI
   );
 }
 
+function ImageModal(props) {
+  return (
+    <ConfigProvider theme={{ algorithm: theme.defaultAlgorithm, token: { fontSize: 15 } }}>
+      <Modal width={560} {...props} />
+    </ConfigProvider>
+  );
+}
+
 function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebuild, onRefresh, onOpenInstalling }) {
   const images = useMemo(
     () => (Array.isArray(catalog.images) ? catalog.images : []).filter((img) => img.status === "usable"),
@@ -705,8 +715,9 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
   const [launchTarget, setLaunchTarget] = useState(null);
   const [editing, setEditing] = useState(false);
   const [vmName, setVmName] = useState("");
-  const [cpus, setCpus] = useState(4);
+  const [cpus, setCpus] = useState(2);
   const [memoryMb, setMemoryMb] = useState(4096);
+  const [autoDestroyMinutes, setAutoDestroyMinutes] = useState(10);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState("");
   const [deletingName, setDeletingName] = useState("");
@@ -714,14 +725,16 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
   const [inspectRun, setInspectRun] = useState(null);
 
   const maxCpus = host && host.cpu_count ? Math.max(1, host.cpu_count) : 16;
+  // Older services may serve the new UI before the backend has restarted.
+  const supportsAutoDestroy = launchTarget?.auto_destroy_minutes != null;
 
   function openImageModal(img, edit = false) {
-    const isWin = /win/i.test(img.name) || /win/i.test(img.file);
     setEditing(edit);
     setLaunchTarget(img);
     setVmName(img.display_name || (edit ? img.name : img.name.replace(/-q35$/, "")));
-    setCpus(Math.min(img.default_cpus ?? (isWin ? 6 : 4), maxCpus));
-    setMemoryMb(img.default_memory_mb ?? (isWin ? 8192 : 4096));
+    setCpus(Math.min(img.default_cpus ?? 2, maxCpus));
+    setMemoryMb(img.default_memory_mb ?? 4096);
+    setAutoDestroyMinutes(img.auto_destroy_minutes ?? 0);
     setLaunchError("");
   }
 
@@ -736,6 +749,10 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
       setLaunchError(`Enter 1 to ${maxCpus} CPUs and at least 1024 MB of memory.`);
       return;
     }
+    if (!Number.isSafeInteger(autoDestroyMinutes) || autoDestroyMinutes < 0) {
+      setLaunchError("Enter a whole number of minutes, or 0 to turn off auto-destroy.");
+      return;
+    }
     setLaunching(true);
     setLaunchError("");
     try {
@@ -743,7 +760,10 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
         const response = await fetch(`/api/v1/images/${encodeURIComponent(launchTarget.name)}/settings`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ display_name: trimmed, default_cpus: cpus, default_memory_mb: memoryMb }),
+          body: JSON.stringify({
+            display_name: trimmed, default_cpus: cpus, default_memory_mb: memoryMb,
+            auto_destroy_minutes: autoDestroyMinutes,
+          }),
         });
         if (!response.ok) {
           const body = await response.json().catch(() => ({}));
@@ -759,6 +779,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
         base_image: launchTarget.file,
         cpus,
         memory_mb: memoryMb,
+        auto_destroy_minutes: autoDestroyMinutes,
         extra_qemu_args: ["-cpu", "host"],
       });
       if (err) {
@@ -870,12 +891,10 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
                 <div style={{ display: "grid", gridTemplateColumns: "92px minmax(0, 1fr)", rowGap: 6, columnGap: 8, fontSize: 13 }}>
                   <Text type="secondary">Disk file</Text>
                   <Text code ellipsis={{ tooltip: img.file }}>{img.file}</Text>
-                  {img.default_cpus && img.default_memory_mb ? (
-                    <>
-                      <Text type="secondary">Defaults</Text>
-                      <Text>{img.default_cpus} CPUs · {img.default_memory_mb} MB</Text>
-                    </>
-                  ) : null}
+                  <Text type="secondary">Defaults</Text>
+                  <Text>{img.default_cpus ?? 2} CPUs · {img.default_memory_mb ?? 4096} MB</Text>
+                  <Text type="secondary">Auto-destroy</Text>
+                  <Text>{img.auto_destroy_minutes ? `${img.auto_destroy_minutes} min` : "Off"}</Text>
                   <Text type="secondary">Size on disk</Text>
                   <Text>{imageSize(img.bytes)}</Text>
                   <Text type="secondary">Updated</Text>
@@ -941,7 +960,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
         </div>
       )}
 
-      <Modal
+      <ImageModal
         open={Boolean(launchTarget)}
         title={editing ? "Edit VM image" : "Launch RVM from " + (launchTarget?.display_name || launchTarget?.name || "")}
         okText={editing ? "Save" : "Launch RVM"}
@@ -949,21 +968,23 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
         onOk={confirmImageModal}
         onCancel={() => !launching && setLaunchTarget(null)}
       >
-        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
           {editing ? (
-            <Alert type="info" showIcon message="CPU and memory defaults apply to future launches. The disk file and existing VMs won't change." />
+            <Alert type="info" showIcon message="These defaults apply to future launches. The base image and existing VMs stay unchanged." />
           ) : (
-            <Alert type="warning" showIcon message="Temporary disk. Destroy and Reset to base discard all guest writes." />
+            <Alert type="warning" showIcon message={supportsAutoDestroy && autoDestroyMinutes > 0
+              ? `This RVM will be destroyed ${autoDestroyMinutes} min after launch, even while in use. Destroy and Reset to base erase all guest changes.`
+              : "Temporary disk. Destroy and Reset to base erase all guest changes."} />
           )}
           {launchError ? <Alert type="error" showIcon message={launchError} /> : null}
           <div>
-            <Text>Base image</Text>
-            <div style={{ marginTop: 4 }}>
-              <Text code>{launchTarget ? launchTarget.file : ""}</Text>
-            </div>
+            <Text strong>Base image</Text>
+            <code style={{ display: "block", marginTop: 4, fontSize: 16, overflowWrap: "anywhere" }}>
+              {launchTarget?.file}
+            </code>
           </div>
           <div>
-            <Text>{editing ? "Image display name" : "VM name"}</Text>
+            <Text strong>{editing ? "Image display name" : "VM name"}</Text>
             <Input
               maxLength={editing ? 128 : undefined}
               value={vmName}
@@ -973,10 +994,11 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
               onPressEnter={confirmImageModal}
             />
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
             <div>
-              <Text>CPUs</Text>
+              <Text strong>CPUs</Text>
               <InputNumber
+                aria-label="CPUs"
                 min={1}
                 max={maxCpus}
                 value={cpus}
@@ -986,8 +1008,9 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
               />
             </div>
             <div>
-              <Text>Memory (MB)</Text>
+              <Text strong>Memory (MB)</Text>
               <InputNumber
+                aria-label="Memory (MB)"
                 min={1024}
                 step={1024}
                 value={memoryMb}
@@ -997,8 +1020,25 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
               />
             </div>
           </div>
-        </Space>
-      </Modal>
+          {supportsAutoDestroy ? <div>
+            <Text strong>Auto-destroy after (minutes)</Text>
+            <InputNumber
+              aria-label="Auto-destroy after (minutes)"
+              min={0}
+              precision={0}
+              value={autoDestroyMinutes}
+              onChange={setAutoDestroyMinutes}
+              style={{ width: "100%", margin: "4px 0" }}
+            />
+            <Text style={{ color: "#595959" }}>
+              {editing ? "The RVM and its temporary disk are deleted when the timer expires. " : ""}
+              Launch and Reset to base start the timer. Set to 0 to turn it off.
+            </Text>
+          </div> : (
+            <Alert type="warning" showIcon message="Auto-destroy is unavailable until the backend is updated." />
+          )}
+        </div>
+      </ImageModal>
 
       <Modal
         open={Boolean(inspectRun)}

@@ -503,6 +503,9 @@ export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, o
         <Text strong>{vm ? vm.name : (host && host.hostname) || "This host"}</Text>
         {vm ? <Tag color={statusColor(vm.status)}>{vm.status}</Tag> : null}
         <Text type="secondary">{summary}</Text>
+        {vm?.auto_destroy_minutes > 0 && vm.started_at ? (
+          <Tag color="orange">Auto-destroy at {new Date(Date.parse(vm.started_at) + vm.auto_destroy_minutes * 60000).toLocaleString()}</Tag>
+        ) : null}
         <div style={{ marginLeft: "auto", display: "flex", gap: 8, flexWrap:"wrap" }}>
           <Button type="primary" onClick={onStart}>Launch RVM</Button>
           {hostPage ? <Button onClick={onDevices}>Devices</Button> : <>

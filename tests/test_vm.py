@@ -194,3 +194,84 @@ def test_vnc_failure_message(tmp_path) -> None:
     record.qmp_socket = str(tmp_path / "test.sock")
     (tmp_path / "test.log").write_text("qemu: -vnc 127.0.0.1:200: Address already in use")
     assert f"VNC port {record.vnc_port} is already in use" in manager._boot_error(record, 1)
+
+
+async def test_vm_start_timestamp_tracks_each_qemu_launch(tmp_path, monkeypatch) -> None:
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock, Mock
+
+    from virthouse.vm import manager
+
+    cfg = _config()
+    cfg.paths.bases = cfg.paths.overlays = cfg.paths.qmp = str(tmp_path)
+    (tmp_path / "base.qcow2").touch()
+    vms = manager.VmManager(cfg)
+    monkeypatch.setattr(vms, "_ensure_capacity", lambda spec: None)
+    monkeypatch.setattr(vms, "_watch", AsyncMock())
+    monkeypatch.setattr(manager.overlay_mod, "create_overlay", Mock())
+    monkeypatch.setattr(manager.process_mod, "spawn", Mock(return_value=Mock(pid=123)))
+    first = datetime(2026, 1, 15, 14, tzinfo=timezone.utc)
+    second = first.replace(hour=15)
+    monkeypatch.setattr(manager, "datetime", Mock(now=Mock(side_effect=[first, second])))
+
+    vm = await vms.start(VmSpec(name="demo", base_image="base.qcow2", cpus=1, memory_mb=512))
+    assert vms.list()[0].started_at == first
+    assert vm.model_dump(mode="json")["started_at"] == "2026-01-15T14:00:00Z"
+    await vms.reset(vm.id)
+    assert vms.get(vm.id).started_at == second
+    await vms.delete(vm.id)
+    assert vm.started_at is None
+
+
+async def test_auto_destroy_after_reset_removes_only_temporary_disk(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from virthouse.vm import manager
+
+    cfg = _config()
+    cfg.paths.bases = cfg.paths.overlays = cfg.paths.qmp = str(tmp_path)
+    base = tmp_path / "base.qcow2"
+    base.write_bytes(b"original")
+    history = Mock()
+    vms = manager.VmManager(cfg, history)
+    monkeypatch.setattr(vms, "_ensure_capacity", lambda spec: None)
+    monkeypatch.setattr(vms, "_basic_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(manager.overlay_mod, "create_overlay", lambda base, overlay: overlay.touch())
+    proc = Mock(pid=123)
+    proc.poll.return_value = None
+    monkeypatch.setattr(manager.process_mod, "spawn", Mock(return_value=proc))
+
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    elapsed = 0
+    monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
+    spec = VmSpec(name="demo", base_image=base.name, cpus=2, memory_mb=4096, auto_destroy_minutes=10)
+    vm = await vms.start(spec)
+    assert vm.auto_destroy_minutes == 10
+    first = vms._expirations[vm.id]
+    elapsed = 300
+    await vms.reset(vm.id)
+    await vms._tasks[vm.id]
+    assert vm.status == "ready"
+    assert first.cancelled()
+    expiry = vms._expirations[vm.id]
+    elapsed = 899
+    await asyncio.sleep(0.01)
+    assert Path(vm.overlay).exists()
+    assert not expiry.done()
+    elapsed = 901
+    await asyncio.wait_for(expiry, timeout=1)
+    assert not vms.list() and not vms._expirations
+    assert proc.send_signal.call_count == 2
+    assert not Path(vm.overlay).exists()
+    assert base.read_bytes() == b"original"
+    assert "Auto-destroyed" in history.record.call_args.kwargs["message"]
+
+    vm = await vms.start(spec)
+    pending = vms._expirations[vm.id]
+    await vms.delete(vm.id)
+    assert pending.cancelled()
+    vm = await vms.start(spec.model_copy(update={"auto_destroy_minutes": 0}))
+    assert vm.id not in vms._expirations
+    await vms.shutdown()

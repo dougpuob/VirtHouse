@@ -36,6 +36,9 @@ builds:
 - name: win11-tools-r8
   status: done
   template_id: windows-11
+- name: windows-q35-4
+  status: done
+  template_id: windows-11
 images:
 - name: windows-q35
   file: windows-q35.qcow2
@@ -51,3 +54,10 @@ images:
   file: win11-tools-r8.qcow2
   status: usable
   template_id: windows-11
+- name: windows-q35-4
+  file: windows-q35-4.qcow2
+  status: usable
+  template_id: windows-11
+  default_cpus: 2
+  default_memory_mb: 4096
+  auto_destroy_minutes: 10

@@ -9,6 +9,18 @@ export VIRTHOUSE_PORT=8080
 .venv/bin/python -m virthouse
 ```
 
+## VM image defaults
+
+In **Library → VM Images → Edit**, set the defaults for future web launches.
+New images start with 2 vCPUs, 4096 MB of memory and a 10-minute timer.
+You can override these values for one session in **Launch RVM**.
+
+The timer starts when QEMU starts, even if the browser is closed. At expiry
+VirtHouse stops the RVM and deletes its temporary disk, including unsaved
+guest changes. The base image stays intact. **Reset to base** starts a fresh
+timer. Set **Auto-destroy after (minutes)** to 0 to disable it. CLI jobs
+keep their existing time limits.
+
 ## Administrator and remote runners
 
 The Web UI has one account, `admin`. Sign in initially with `admin` / `admin` through localhost or the configured Tailscale console and confirm a non-empty password. You can keep the current password. Use **SYSTEM → Users** to change it later. This signs out other browser sessions. Admin sessions expire after 12 hours or a service restart. The host stores the salted password verifier and token hashes in `access.db` next to the history database. Keep this file private and include it in backups.

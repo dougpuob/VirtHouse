@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 
@@ -15,6 +17,7 @@ class VmSpec(BaseModel):
     passthrough: list[str] = Field(default_factory=list)
     ready_check: str = "basic"
     ready_timeout_sec: int | None = None
+    auto_destroy_minutes: int = Field(default=0, strict=True, ge=0)
     extra_qemu_args: list[str] = Field(default_factory=list)
 
 
@@ -30,6 +33,8 @@ class RuntimeRecord(BaseModel):
     memory_mb: int
     device_id: str | None = None
     pid: int | None = None
+    started_at: datetime | None = None
+    auto_destroy_minutes: int = 0
     overlay: str | None = None
     qmp_socket: str | None = None
     qga_socket: str | None = None
