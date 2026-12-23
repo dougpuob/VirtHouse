@@ -1,6 +1,14 @@
 import * as esbuild from "esbuild";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
+
+// Older services can serve a rebuilt UI while VMs are running. Only a build
+// beside the backend has a local helper. Never use the staging directory.
+const vfioPath = await realpath("../backend/virthouse/host/vfio.py").catch(error => {
+  if (error.code === "ENOENT") return null;
+  throw error;
+});
 
 await esbuild.build({
   entryPoints: ["src/main.jsx"],
@@ -12,7 +20,10 @@ await esbuild.build({
   target: ["es2020"],
   minify: true,
   legalComments: "none",
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    __VH_LOCAL_VFIO__: JSON.stringify(vfioPath && { host: hostname(), path: vfioPath }),
+  },
 });
 
 const original = await readFile("index.html", "utf8");
