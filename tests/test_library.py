@@ -186,3 +186,90 @@ def test_promotion_never_replaces_disk(fixture):
     with pytest.raises(ImageError):
         publish_copy(source, target, "example", ImageCatalog())
     assert target.read_bytes() == b"first"
+
+
+def test_recipe_file_lifecycle(fixture):
+    client, tmp = fixture
+    path = "/api/v1/library/recipes"
+    root = tmp / "templates"
+    original = (root / "ubuntu-24.04-server.yaml").read_text()
+    body = {"name": "copy.yaml", "text": original.replace("id: ubuntu-24.04-server", "id: copy")}
+    assert client.post(path, json=body).status_code == 403
+    assert client.post(path, headers=AUTH, json=dict(body, name="../copy.yaml")).status_code == 422
+    assert client.post(path, headers=AUTH, json=dict(body, text=original)).status_code == 409
+    assert client.post(path, headers=AUTH, json=dict(body, text="broken: [")).status_code == 422
+    assert not (root / "copy.yaml").exists()
+
+    response = client.post(path, headers=AUTH, json=body)
+    assert response.status_code == 201
+    doc = response.json()
+    assert doc["id"] == "copy"
+    assert doc["text"] == body["text"]
+    assert client.post(path, headers=AUTH, json=body).status_code == 409
+    assert client.put(path, headers=AUTH, json=dict(doc, text=original)).status_code == 422
+    rename = path + "/rename"
+    move = dict(doc, new_name="renamed.yml", title="My copy")
+    assert client.put(rename, json=move).status_code == 403
+    assert client.put(rename, headers=AUTH, json=dict(move, new_name="../escape.yml")).status_code == 422
+    assert client.put(rename, headers=AUTH, json=dict(move, new_name="windows-11.yaml")).status_code == 409
+    assert client.put(rename, headers=AUTH, json=dict(move, revision="stale")).status_code == 409
+    result = client.put(rename, headers=AUTH, json=move).json()
+    assert result["name"] == "renamed.yml" and result["title"] == "My copy"
+    assert result["id"] == "copy" and result["revision"] == doc["revision"]
+    assert (root / "renamed.yml").read_text() == body["text"]
+    assert not (root / "copy.yaml").exists()
+
+    params = {"name": result["name"], "revision": result["revision"]}
+    assert client.delete(path, params=params).status_code == 403
+    assert client.delete(path, headers=AUTH, params=dict(params, name="../escape.yml")).status_code == 422
+    assert client.delete(path, headers=AUTH, params=dict(params, revision="old")).status_code == 409
+    assert client.delete(path, headers=AUTH, params=params).is_success
+    assert not (root / "renamed.yml").exists()
+    assert "copy" not in client.app.state.images.template_names
+    assert (root / "ubuntu-24.04-server.yaml").read_text() == original
+
+
+def test_recipe_references_and_conflicts(fixture, monkeypatch):
+    from types import SimpleNamespace
+
+    client, tmp = fixture
+    path = "/api/v1/library/recipes"
+    root = tmp / "templates"
+    parent = root / "parent.yaml"
+    parent.write_text("id: parent\ntitle: Parent\n")
+    child = root / "child.yaml"
+    child.write_text("id: child\ntitle: Child\ninclude: parent.yaml\n")
+    doc = library.document(parent)
+    params = {"name": doc["name"], "revision": doc["revision"]}
+    move = dict(params, new_name="other.yaml", title="Parent")
+    assert client.put(path + "/rename", headers=AUTH, json=move).status_code == 409
+    assert "child.yaml" in client.delete(path, headers=AUTH, params=params).json()["detail"]
+    cycle = dict(doc, text=doc["text"] + "include: child.yaml\n")
+    assert client.post(path + "/validate", headers=AUTH, json=cycle).status_code == 422
+    assert client.put(path, headers=AUTH, json=cycle).status_code == 422
+    assert parent.read_text() == doc["text"]
+
+    child.unlink()
+    runs = [SimpleNamespace(status="running", template="parent")]
+    monkeypatch.setattr(client.app.state.builds, "list", lambda: runs)
+    assert client.delete(path, headers=AUTH, params=params).status_code == 409
+    link = root / "link.yaml"
+    link.symlink_to(parent)
+    assert client.delete(path, headers=AUTH, params=dict(params, name=link.name)).status_code == 404
+    assert client.put(path + "/rename", headers=AUTH, json=dict(move, new_name=link.name)).status_code == 409
+    assert parent.read_text() == doc["text"]
+
+
+def test_empty_recipe_library_and_repair(fixture):
+    client, tmp = fixture
+    path = "/api/v1/library/recipes"
+    root = tmp / "templates"
+    shutil.rmtree(root)
+    assert client.get(path, headers=AUTH).json() == []
+    body = {"name": "first.yaml", "text": "id: first\ntitle: First\n"}
+    assert client.post(path, headers=AUTH, json=body).status_code == 201
+    (root / "first.yaml").write_text("broken: [")
+    doc = client.get(path, headers=AUTH).json()[0]
+    assert "id" not in doc
+    repaired = client.put(path, headers=AUTH, json=dict(doc, text=body["text"])).json()
+    assert repaired["title"] == "First"

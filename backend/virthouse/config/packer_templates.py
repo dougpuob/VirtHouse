@@ -174,13 +174,17 @@ def get_template(template_id: str, directory: str | Path | None = None) -> Packe
     raise PackerTemplateError(f"packer template not found: {wanted}")
 
 
-def load_template_file(path: str | Path, root: str | Path | None = None) -> PackerTemplate:
+def load_template_file(
+    path: str | Path, root: str | Path | None = None, *,
+    draft: str | None = None, dependencies: set[Path] | None = None,
+) -> PackerTemplate:
     """Load and validate a single YAML template file, resolving ``include``."""
     file_path = Path(path).expanduser().resolve()
-    if not file_path.is_file():
+    if draft is None and not file_path.is_file():
         raise PackerTemplateError(f"packer template not found: {file_path}")
     base_root = Path(root).expanduser().resolve() if root is not None else file_path.parent
-    merged = _load_merged_mapping(file_path, base_root, stack=())
+    # Validate drafts at their real path so an include back to the file is a cycle.
+    merged = _load_merged_mapping(file_path, base_root, (), draft=draft, dependencies=dependencies)
     packages = _as_package_list(merged.pop("packages", None))
     merged.pop("include", None)
     payload = {
@@ -213,12 +217,15 @@ def load_template_file(path: str | Path, root: str | Path | None = None) -> Pack
         raise PackerTemplateError(f"invalid packer template {file_path.name}: {exc}") from exc
 
 
-def _load_merged_mapping(path: Path, root: Path, stack: tuple[Path, ...]) -> dict[str, Any]:
+def _load_merged_mapping(
+    path: Path, root: Path, stack: tuple[Path, ...], *,
+    draft: str | None = None, dependencies: set[Path] | None = None,
+) -> dict[str, Any]:
     if path in stack:
         cycle = " -> ".join(item.name for item in stack + (path,))
         raise PackerTemplateError(f"packer template include cycle: {cycle}")
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        raw = yaml.safe_load(draft if draft is not None else path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
         raise PackerTemplateError(f"invalid packer template YAML in {path.name}: {exc}") from exc
     if not isinstance(raw, dict):
@@ -232,7 +239,9 @@ def _load_merged_mapping(path: Path, root: Path, stack: tuple[Path, ...]) -> dic
         raise PackerTemplateError(f"include must be a string or list: {path.name}")
     for entry in includes:
         child = _resolve_include(str(entry), path.parent, root)
-        child_data = _load_merged_mapping(child, root, stack + (path,))
+        if dependencies is not None:
+            dependencies.add(child)
+        child_data = _load_merged_mapping(child, root, stack + (path,), dependencies=dependencies)
         merged = _merge_template_dicts(merged, child_data)
 
     own = {key: value for key, value in raw.items() if key != "include"}

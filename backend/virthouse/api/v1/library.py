@@ -9,6 +9,7 @@ import secrets
 import subprocess
 import tempfile
 from threading import Lock
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -101,10 +102,23 @@ async def delete_iso(name: str, request: Request, config: ConfigDep):
     return {'name': name}
 
 
-class Edit(BaseModel):
-    name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,128}\.ya?ml$")
+RecipeName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,128}\.ya?ml$")]
+
+
+class NewRecipe(BaseModel):
+    name: RecipeName
     text: str = Field(max_length=1024 * 1024)
+
+
+class Edit(NewRecipe):
     revision: str
+
+
+class MoveRecipe(BaseModel):
+    name: RecipeName
+    new_name: RecipeName
+    revision: str
+    title: str = Field(min_length=1, max_length=128, pattern=r"\S")
 
 
 def document(path: Path):
@@ -121,10 +135,14 @@ class Rename(BaseModel):
     title: str = Field(min_length=1, max_length=128, pattern=r"\S")
 
 
-def save_title(request: Request, field: str, identity: str, body: Rename):
+def save_title(request: Request, field: str, identity: str, title: str):
     state = request.app.state
-    title = body.title.strip()
-    names = {**getattr(state.images, field), identity: title}
+    title = title.strip()
+    names = dict(getattr(state.images, field))
+    if title:
+        names[identity] = title
+    else:
+        names.pop(identity, None)
     catalog = state.images.model_copy(update={field: names})
     save_images(catalog, state.images_path)
     state.images = catalog
@@ -147,39 +165,116 @@ async def rename_iso(name: str, body: Rename, request: Request, config: ConfigDe
         digest = cached_digest(path)
         if not digest:
             raise HTTPException(409, "Missing ISO checksum.")
-    return save_title(request, "iso_names", digest.lower(), body)
+    return save_title(request, "iso_names", digest.lower(), body.title)
 
 
 @router.put("/recipes/{template_id}/title", dependencies=[Depends(require_template_access)])
-async def rename_template(template_id: str, body: Rename, request: Request):
+def rename_template(template_id: str, body: Rename, request: Request):
+    with _edit_lock:
+        try:
+            template = get_template(template_id, packer_templates_dir())
+        except PackerTemplateError as exc:
+            raise HTTPException(404, "Unknown template.") from exc
+        return save_title(request, "template_names", template.id, body.title)
+
+
+def _recipe_files(root: Path):
+    for path in sorted(root.glob("*.y*ml")):
+        if not path.is_symlink() and path.is_file() and re.fullmatch(r"[a-zA-Z0-9][\w.-]*\.ya?ml", path.name):
+            yield path
+
+
+def _read_recipe(path: Path, dependencies: set[Path] | None = None):
     try:
-        template = get_template(template_id, packer_templates_dir())
-    except PackerTemplateError as exc:
-        raise HTTPException(404, "Unknown template.") from exc
-    return save_title(request, "template_names", template.id, body)
+        return load_template_file(path, root=path.parent, dependencies=dependencies)
+    except (PackerTemplateError, ValueError):
+        return None  # Keep malformed files available for repair.
+
+
+def _recipe_info(request: Request, path: Path, template):
+    doc = document(path)
+    if template:
+        alias = request.app.state.images.template_names.get(template.id)
+        doc.update(id=template.id, title=alias or template.title, alias=alias)
+    return doc
 
 
 @router.get("/recipes", dependencies=[Depends(require_template_access)])
 def recipes(request: Request):
-    root = packer_templates_dir()
-    entries = []
-    for path in sorted(root.iterdir()):
-        if not path.is_file() or path.is_symlink() or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*\.ya?ml", path.name):
+    with _edit_lock:
+        return [_recipe_info(request, path, _read_recipe(path)) for path in _recipe_files(packer_templates_dir())]
+
+
+def _require_revision(path: Path, revision: str):
+    if path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "Unknown template.")
+    if document(path)["revision"] != revision:
+        raise HTTPException(409, "File changed on the host. Reload before continuing.")
+
+
+def _check_references(path: Path):
+    for other in _recipe_files(path.parent):
+        if other == path:
             continue
-        doc = document(path)
+        dependencies = set()
+        _read_recipe(other, dependencies)
+        if path in dependencies:
+            raise HTTPException(409, f"{other.name} includes {path.name}. Update its include first.")
+
+
+def _link_new(source: Path, target: Path):
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise HTTPException(409, "A file with this name already exists.") from None
+
+
+@router.put("/recipes/rename", dependencies=[Depends(require_template_access)])
+def move_recipe(body: MoveRecipe, request: Request):
+    root = packer_templates_dir()
+    path, target = root / body.name, root / body.new_name
+    with _edit_lock:
+        _require_revision(path, body.revision)
+        template = _read_recipe(path)
+        if path != target:
+            _check_references(path)
+            _link_new(path, target)
         try:
-            template = load_template_file(path, root=root)
-        except (PackerTemplateError, ValueError):
-            pass  # Keep invalid YAML accessible for repairs.
-        else:
-            doc.update(id=template.id, title=request.app.state.images.template_names.get(template.id, template.title))
-        entries.append(doc)
-    return entries
+            # Display names stay in the catalog. Existing build IDs and YAML do not change.
+            if template:
+                title = body.title.strip()
+                alias = "" if title == template.title else title
+                if alias != request.app.state.images.template_names.get(template.id, ""):
+                    save_title(request, "template_names", template.id, alias)
+            if path != target:
+                path.unlink()
+        except OSError:
+            if path != target:
+                target.unlink(missing_ok=True)
+            raise
+        return _recipe_info(request, target, template)
+
+
+@router.delete("/recipes", dependencies=[Depends(require_template_access)])
+def delete_recipe(name: RecipeName, revision: str, request: Request):
+    path = packer_templates_dir() / name
+    with _edit_lock:
+        _require_revision(path, revision)
+        _check_references(path)
+        template = _read_recipe(path)
+        if template:
+            if any(run.status == "running" and run.template == template.id for run in request.app.state.builds.list()):
+                raise HTTPException(409, "This template is in use by a running build.")
+            if template.id in request.app.state.images.template_names:
+                save_title(request, "template_names", template.id, "")
+        path.unlink()
+        return {"name": name}
 
 
 @router.post("/recipes/preview", dependencies=[Depends(require_template_access)])
 def preview_recipe(edit: Edit, config: ConfigDep, request: Request):
-    template, _ = _check_recipe(edit, save=False)
+    with _edit_lock:
+        template = _check_recipe(edit)
     try:
         plan = preview_plan(template, config)
         socket = Path(config.paths.work).expanduser() / ".runs/preview/packer.qmp"
@@ -206,34 +301,63 @@ def preview_recipe(edit: Edit, config: ConfigDep, request: Request):
 
 
 @router.post("/recipes/validate", dependencies=[Depends(require_template_access)])
+def validate_recipe(edit: Edit):
+    with _edit_lock:
+        template = _check_recipe(edit)
+        return {**document(packer_templates_dir() / edit.name), "id": template.id}
+
+
+@router.post("/recipes", dependencies=[Depends(require_template_access)], status_code=201)
+def create_recipe(edit: NewRecipe, request: Request):
+    return _write_recipe(edit, request)
+
+
 @router.put("/recipes", dependencies=[Depends(require_template_access)])
 def edit_recipe(edit: Edit, request: Request):
-    template, doc = _check_recipe(edit, save=request.method == "PUT")
-    return {**doc, "id": template.id}
+    return _write_recipe(edit, request)
 
 
-def _check_recipe(edit: Edit, *, save: bool):
+def _write_recipe(edit: NewRecipe, request: Request):
     root = packer_templates_dir()
     dest = root / edit.name
     with _edit_lock:
-        if dest.is_symlink() or not dest.is_file():
-            raise HTTPException(404, "Unknown template.")
-        with tempfile.NamedTemporaryFile(dir=root, prefix=".check-", delete=False) as tmp:
+        root.mkdir(parents=True, exist_ok=True)
+        template = _check_recipe(edit)
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".recipe-", delete=False) as tmp:
             path = Path(tmp.name)
             try:
                 tmp.write(edit.text.encode())
                 tmp.flush()
-                template = load_template_file(path, root=root)
-                if template.id != load_template_file(dest, root=root).id:
-                    raise HTTPException(422, "Keep the original template ID.")
-                re.compile(template.iso_match)
-                if save:
-                    if document(dest)["revision"] != edit.revision:
-                        raise HTTPException(409, "File changed. Reload before saving.")
-                    os.fsync(tmp.fileno())
+                os.fsync(tmp.fileno())
+                if isinstance(edit, Edit):
+                    _require_revision(dest, edit.revision)
                     os.replace(path, dest)
-                return template, document(dest)
-            except (PackerTemplateError, re.error, ValueError) as exc:
-                raise HTTPException(422, str(exc)) from exc
+                else:
+                    _link_new(path, dest)
             finally:
                 path.unlink(missing_ok=True)
+        return _recipe_info(request, dest, template)
+
+
+def _check_recipe(edit: NewRecipe):
+    root = packer_templates_dir()
+    dest = root / edit.name
+    original = None
+    if isinstance(edit, Edit):
+        _require_revision(dest, edit.revision)
+        original = _read_recipe(dest)
+    elif os.path.lexists(dest):
+        raise HTTPException(409, "A file with this name already exists.")
+    try:
+        template = load_template_file(dest, root=root, draft=edit.text)
+        re.compile(template.iso_match)
+    except (PackerTemplateError, re.error, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if original and template.id != original.id:
+        raise HTTPException(422, "Keep the original template ID.")
+    if not original:
+        for path in _recipe_files(root):
+            other = _read_recipe(path)
+            if other and other.id == template.id:
+                raise HTTPException(409, f"Template ID already used by {path.name}.")
+    return template
