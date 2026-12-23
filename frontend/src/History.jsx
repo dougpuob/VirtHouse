@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Checkbox, Descriptions, Input, Menu, Table, Typography } from "antd";
+import { Alert, Button, Checkbox, Descriptions, Input, Menu, Table, Typography } from "antd";
 
 const { Paragraph, Text, Title } = Typography;
 const LEVELS = ["error", "warning", "information"];
@@ -41,6 +41,7 @@ export default function HistoryPage() {
   const [appliedQuery, setAppliedQuery] = useState("");
   const [view, setView] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [selectedId, setSelectedId] = useState(null);
 
   useEffect(() => {
@@ -74,7 +75,7 @@ export default function HistoryPage() {
       stop = true;
       clearInterval(timer);
     };
-  }, [scope, levels, appliedQuery]);
+  }, [scope, levels, appliedQuery, retry]);
 
   const entries = levels.length && view && !failed ? view.entries : [];
   const selected = entries.find((entry) => entry.id === selectedId) || null;
@@ -132,9 +133,13 @@ export default function HistoryPage() {
               onChange={(event) => setQuery(event.target.value)}
               style={{ width: 280 }}
             />
+            {(query || levels.length !== LEVELS.length) && <Button onClick={() => {
+              setLevels(LEVELS); setQuery(""); setSelectedId(null);
+            }}>Clear filters</Button>}
           </div>
         </div>
-        {failed ? <Alert style={{ margin: 16 }} type="error" showIcon message="History is not available." /> : null}
+        {failed ? <Alert style={{ margin: 16 }} type="error" showIcon message="History is not available."
+          action={<Button onClick={() => setRetry(n => n + 1)}>Retry</Button>} /> : null}
         {view && view.truncated ? <Alert style={{ margin: "0 16px 8px" }} type="info" showIcon message="Showing the latest 500 rows in this scope." /> : null}
         <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "0 8px" }}>
           <Table
