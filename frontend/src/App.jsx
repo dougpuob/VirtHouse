@@ -6,6 +6,7 @@ import Devices from "./Devices.jsx";
 import PeerHosts from "./PeerHosts.jsx";
 import { Media, Templates } from "./Library.jsx";
 import Machines from "./Machines.jsx";
+import { formatUptime, withVmStarts } from "./vmUptime.mjs";
 import PackRun from "./PackRun.jsx";
 import Builder from "./Builder.jsx";
 import Resource from "./Resource.jsx";
@@ -105,6 +106,33 @@ function libraryLabel(name, count) {
   return <span>{name} <span style={{ opacity: 0.6 }}>({count})</span></span>;
 }
 
+function VmUptime({ startedAt }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className="compute-uptime" role="timer" aria-label="VM uptime">
+    {formatUptime(now - startedAt)}
+  </span>;
+}
+
+function computeItem(vm) {
+  const startedAt = Date.parse(vm.started_at);
+  const running = vm.status === "booting" || vm.status === "ready";
+  return {
+    key: "vm:" + vm.id,
+    title: vm.name + " · " + vm.status,
+    label: <span className="compute-node">
+      <span className="compute-info">
+        <span>{vm.name}</span>
+        <small>{vm.status}</small>
+      </span>
+      {running && Number.isFinite(startedAt) && <VmUptime key={startedAt} startedAt={startedAt} />}
+    </span>,
+  };
+}
+
 export default function App() {
   return <AccessGate>{props => <Workspace {...props} />}</AccessGate>;
 }
@@ -186,11 +214,13 @@ function Workspace({ session, setSession, logout, expired }) {
           packs = null;
         }
         let currentErrors = 0;
+        let historyEntries = [];
         try {
           const historyResponse = await fetch("/api/v1/history?scope=current");
           if (historyResponse.ok) {
             const history = await historyResponse.json();
             currentErrors = history.current_errors || 0;
+            historyEntries = history.entries || [];
           }
         } catch (_err) {
           currentErrors = 0;
@@ -207,7 +237,8 @@ function Workspace({ session, setSession, logout, expired }) {
         }
         if (stop) return;
         setError(!packs ? "Cannot refresh build tasks. Last known status shown." : !imageResponse.ok || !isoResponse.ok ? "Host library unavailable" : "");
-        setData(previous => ({ vms, config, host, catalog, shelf, packs: packs ?? previous.packs,
+        setData(previous => ({ vms: withVmStarts(vms, historyEntries, previous.vms),
+          config, host, catalog, shelf, packs: packs ?? previous.packs,
           tasksLoaded: packs !== null || previous.tasksLoaded, qmp, currentErrors }));
         setSelectedId((id) => {
           if (id && vms.some((vm) => vm.id === id)) return id;
@@ -319,9 +350,7 @@ function Workspace({ session, setSession, logout, expired }) {
     {
       type: "group",
       label: "COMPUTE",
-      children: [
-        ...data.vms.map((v) => ({ key: "vm:" + v.id, label: v.name + " · " + v.status })),
-      ],
+      children: data.vms.map(computeItem),
     },
     {
       type: "group",

@@ -47,6 +47,11 @@
       .template-layout .ant-splitter.show-menu > .ant-splitter-panel:first-child { display:block }
       .template-layout .ant-splitter > .ant-splitter-panel:last-child { flex:1!important }
     }
+    .compute-node { display:flex; align-items:center; justify-content:space-between; gap:6px }
+    .compute-info { min-width:0; display:grid; line-height:15px }
+    .compute-info > span { overflow:hidden; text-overflow:ellipsis }
+    .compute-info small { font-size:11px; opacity:.8 }
+    .compute-uptime { flex:none; text-align:right; font:12px ui-monospace,monospace; font-variant-numeric:tabular-nums }
     .forge-task { display:flex; align-items:center; justify-content:space-between; gap:6px; padding-left:12px; border-left:1px solid #62708a }
     .forge-task > span:last-child { flex-shrink:0 }
     .ant-menu-item-selected .forge-task > span:last-child { color:white!important }
