@@ -7,6 +7,9 @@
   <style>
     html, body, #screen { margin: 0; height: 100%; background: #111; }
     #screen { overflow: hidden; }
+    #status form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px }
+    #status button { min-height: 42px; padding: 8px 16px; border: 0; border-radius: 7px; font: inherit; background: #5149dd; color: white; cursor: pointer }
+    #status input { font: inherit; padding: 8px; min-width: 0 }
     #status { position: absolute; top: 0.5rem; left: 0.75rem; color: #ddd; z-index: 1; max-width: 38rem; line-height: 1.5; font: 15px/1.5 system-ui; }
   </style>
 </head>
@@ -76,7 +79,7 @@
     } else if (!hostDesktop && !id && !buildId) {
       status.textContent = "Missing VM id. Open /ui/vnc.html?id=<vm id>.";
     } else if (typeof RFB !== "function") {
-      status.textContent = "noVNC client failed to load.";
+      showDesktopError("noVNC client failed to load.");
     } else {
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const path = hostDesktop
@@ -152,7 +155,7 @@
         if (hostDesktop) {
           checkDesktop().then(reason => showDesktopError(reason || "Host VNC disconnected."));
         } else if (!event.detail.clean) {
-          status.textContent = "VNC connection failed.";
+          showDesktopError("VNC connection failed.");
         }
       });
     }
