@@ -35,7 +35,7 @@ user_data: |
     identity:
       hostname: ubuntu2404
       username: virthouse
-      password: "$6$QYvqDUh7fVGCVINo$O1iLX7TDkW2T9w3jqjvRgHhMiwnAOmWwVCJ./EjhEcjXUcfVmdoJHBiQPvIePE7MZwEcODWiWNZXYvD1Sb8pe/"
+      password: __VH_UBUNTU_HASH__
     ssh:
       install-server: true
       allow-pw: true
@@ -59,8 +59,8 @@ meta_data: |
   instance-id: ubuntu2404
 communicator: ssh
 username: virthouse
-password: virthouse
+password: __VH_UBUNTU_LOGIN__
 timeout: 60m
-shutdown_command: echo virthouse | sudo -S shutdown -P now
+shutdown_command: echo __VH_UBUNTU_LOGIN__ | sudo -S shutdown -P now
 shutdown_timeout: 5m
 provisioners: []

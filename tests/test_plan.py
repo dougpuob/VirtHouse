@@ -89,7 +89,7 @@ def test_plan_ubuntu_desktop_writes_autoinstall_hcl(tmp_path: Path) -> None:
     assert 'vm_name           = "ubuntu2404-q35.qcow2"' in planned.hcl
     assert planned.iso == "ubuntu-24.04-desktop-amd64.iso"
     assert planned.checksum.startswith("sha256:")
-    assert planned.login.startswith("virthouse /")
+    assert planned.login == "virthouse"
 
 
 def test_plan_custom_name_does_not_reuse_template_vm_name(tmp_path: Path) -> None:

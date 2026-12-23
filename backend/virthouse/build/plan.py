@@ -11,6 +11,7 @@ from virthouse.build.errors import BuildError
 from virthouse.build.hcl import render_hcl
 from virthouse.build.noprompt import noprompt_iso
 from virthouse.build.screen import safe_name
+from virthouse.build.build_passwords import bind_build_passwords
 from virthouse.config.models import SystemConfig
 from virthouse.config.packer_templates import (
     PackerTemplate,
@@ -94,7 +95,7 @@ def list_isos(isos_dir: str | Path) -> list[IsoItem]:
                 os=_os_kind(path.name, template),
                 recipe_id=template.id if template else None,
                 recipe_title=template.title if template else None,
-                login=_login(template) if template else "",
+                login=template.username if template else "",
             )
         )
     items.sort(key=lambda item: item.title.lower())
@@ -154,6 +155,7 @@ def plan_from_iso(
                 f"Choose the operating system yourself. Available: {supported}."
             )
     template = _with_firmware(selected)
+    template = bind_build_passwords(template)
     checksum = iso_checksum(iso_path)
     work = Path(config.paths.work).expanduser().resolve()
     boot_iso = iso_path
@@ -220,7 +222,7 @@ def plan_from_iso(
         hcl=hcl,
         files=files,
         extra_qemuargs=extra_qemuargs,
-        login=_login(template),
+        login=template.username,
     )
 
 
@@ -306,9 +308,3 @@ def _os_kind(filename: str, template: PackerTemplate | None) -> str:
     if re.search(r"win(?:dows)?", filename, re.I):
         return "Windows"
     return "Linux"
-
-
-def _login(template: PackerTemplate) -> str:
-    if not template.username:
-        return ""
-    return f"{template.username} / {template.password}" if template.password else template.username

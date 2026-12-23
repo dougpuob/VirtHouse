@@ -188,7 +188,7 @@ class BuildRunner:
             raise BuildError(f"Packer will not write into {output} because it is not empty.")
         run_id = uuid.uuid4().hex
         directory = work / ".runs" / run_id
-        directory.mkdir(parents=True, exist_ok=False)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         (directory / "shots").mkdir()
         for filename, body in (files or {}).items():
             leaf_name = Path(filename).name

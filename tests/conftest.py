@@ -27,3 +27,20 @@ def isolated_images_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("virthouse.api.v1.builds.DEFAULT_IMAGES_PATH", path)
     monkeypatch.setattr("virthouse.api.v1.images.DEFAULT_IMAGES_PATH", path)
     return path
+
+
+@pytest.fixture(autouse=True)
+def build_passwords(tmp_path, monkeypatch):
+    """Never use the service account's real passwords in tests."""
+    import json
+    import secrets
+    from virthouse.build import build_passwords
+
+    path = tmp_path / "build-passwords.json"
+    values = {key: secrets.token_hex(16) for key in
+              ("ubuntu_login", "windows_setup", "windows_login", "server_setup", "server_administrator")}
+    values["ubuntu_hash"] = "$6$" + secrets.token_hex(32)
+    path.write_text(json.dumps(values), encoding="utf-8")
+    path.chmod(0o600)
+    monkeypatch.setattr(build_passwords, "PASSWORD_FILE", path)
+    return values
