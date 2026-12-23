@@ -1,0 +1,23 @@
+.vh-signin { min-height:100dvh; display:grid; place-items:center; background:#121e33; padding:22px; box-sizing:border-box }
+.vh-signin .ant-card { width:min(400px,100%) }
+.vh-signin h1 { color:#272361; margin:0 0 20px; font-size:23px }
+.vh-signin h2 { font-size:17px }
+.vh-signin .ant-alert,.vh-access .ant-alert { margin:12px 0 }
+.vh-access { color:#17253c; max-width:1080px; container-type:inline-size }
+.vh-access h2,.vh-access h3 { margin:0 }
+.vh-access p,.vh-signin p { color:#55657a; line-height:1.6 }
+.vh-access .ant-card { margin-top:16px }
+.vh-access .vh-admin { max-width:510px }
+.vh-access-row,.vh-access-row>div { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px }
+.vh-token { display:grid; grid-template-columns:minmax(120px,1.3fr) 1fr 1fr auto; align-items:center; gap:14px; overflow-wrap:anywhere; padding:14px 0 }
+.vh-token:first-child { padding-top:0 }
+.vh-token:last-child { padding-bottom:0 }
+.vh-token + .vh-token { border-top:1px solid #e6ebf2 }
+.vh-token small { display:block; color:#63718a; font-size:12px }
+.vh-token strong { font-size:14px }
+.vh-access pre,.vh-secret.ant-typography { background:#f1f4fb; padding:14px; border-radius:8px; font:14px/1.6 monospace; overflow-wrap:anywhere; white-space:pre-wrap; margin:14px 0 }
+@container (max-width:620px) {
+  .vh-token { grid-template-columns:1fr 1fr }
+  .vh-token > button { grid-column:2; grid-row:1; justify-self:end }
+  .vh-access .ant-card-body { padding:14px }
+}

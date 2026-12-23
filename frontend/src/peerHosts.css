@@ -1,0 +1,15 @@
+.vh-peers .peer-local { display:flex; align-items:center; gap:12px; color:#55657a; flex-wrap:wrap }
+.peer-local > .anticon { color:#5149dd; font-size:22px }
+.peer-identity { min-width:0; overflow-wrap:anywhere; color:#17253c }
+.peer-identity summary { color:#53648a; cursor:pointer; font-size:13px }
+.peer-identity code { font-size:12px }
+.vh-peers .peer-pair { border-color:#a6b8f9 }
+.peer-pair .peer-code { font:600 30px/1.4 ui-monospace,monospace; letter-spacing:.1em; color:#272361; margin:0 }
+.peer-code .ant-typography-copy { font-size:18px }
+.peer-record { display:grid; grid-template-columns:1fr 1.2fr auto; align-items:center; gap:14px; overflow-wrap:anywhere }
+.peer-record + .peer-record { margin-top:16px; padding-top:16px; border-top:1px solid #e6ebf2 }
+.peer-record small { display:block; color:#55657a }
+@container (max-width:680px) {
+  .peer-record { grid-template-columns:1fr; gap:8px }
+  .peer-pair .ant-card-head-title { white-space:normal }
+}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Segmented,
   Alert,
@@ -6,6 +6,8 @@ import {
   Card,
   Col,
   Descriptions,
+  Input,
+  Space,
   Progress,
   Row,
   Statistic,
@@ -141,17 +143,87 @@ export function DashboardView({ host, vms, onOpenVm }) {
   );
 }
 
-export function SettingsView({ config }) {
-  if (!config) return <Alert type="warning" showIcon message="System config is not loaded." />;
+const leaseUrl = "/api/v1/config/device-lease";
+
+async function leaseSettings(seconds) {
+  const response = await fetch(leaseUrl, seconds === undefined ? { cache: "no-store" } : {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seconds }),
+  });
+  if (!response.ok) throw Error("Could not " + (seconds === undefined ? "load" : "save") + " the device lease duration.");
+  return (await response.json()).seconds;
+}
+
+function DeviceLeaseSettings({ hostname }) {
+  const [current, setCurrent] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError("");
+    leaseSettings().then(seconds => {
+      if (active) { setCurrent(seconds); setDraft(String(seconds)); }
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [retry]);
+
+  const valid = /^\d+$/.test(draft) && Number(draft) >= 1 && Number(draft) <= 86400;
+  const canSave = current !== null && valid && Number(draft) !== current && !saving;
+  function change(value) {
+    setDraft(value);
+    setSaved(false);
+    setError("");
+  }
+  async function save(event) {
+    event.preventDefault();
+    if (!canSave) return;
+    setError("");
+    setSaving(true);
+    try {
+      const seconds = await leaseSettings(Number(draft));
+      setCurrent(seconds);
+      setDraft(String(seconds));
+      setSaved(true);
+    } catch (e) { setError(e.message); }
+    finally { setSaving(false); }
+  }
+  return <Card title="Device reservations" style={{ marginBottom: 16 }}>
+    <Paragraph>Set how long a runner can reserve a device before starting an RVM on <strong>{hostname || "this host"}</strong>.
+      {" "}New reservations use the saved duration immediately. Existing locks keep their deadlines. Running RVMs are unaffected.</Paragraph>
+    <form onSubmit={save}>
+      <Space wrap>
+        <label htmlFor="device-lease-seconds">Lease duration</label>
+        <Input id="device-lease-seconds" style={{ width:160 }} suffix="seconds" inputMode="numeric"
+          value={draft} onChange={e => change(e.target.value)} disabled={current === null || saving}
+          status={current !== null && !valid ? "error" : ""} aria-describedby="lease-hint" />
+        <Button type="primary" htmlType="submit" loading={saving} disabled={!canSave}>Save</Button>
+        <Button disabled={current === null || saving || draft === "60"} onClick={() => change("60")}>Use default (60 s)</Button>
+        {saved && <Typography.Text type="success" role="status">Saved · {current} seconds</Typography.Text>}
+      </Space>
+      <div id="lease-hint" style={{ marginTop: 8 }}>
+        <Typography.Text type={current !== null && !valid ? "danger" : "secondary"}>
+          Enter a whole number from 1 to 86,400 seconds.{current !== null && " Current duration · " + current + " s"}
+        </Typography.Text>
+      </div>
+    </form>
+    {error && <Alert type="error" showIcon message={error} action={current === null ?
+      <Button onClick={() => setRetry(n => n + 1)}>Retry</Button> : null} />}
+  </Card>;
+}
+
+export function SettingsView({ config, hostname, onRetry }) {
+  if (!config) return <Alert type="warning" showIcon message="System config is not loaded."
+    action={<Button onClick={onRetry}>Retry</Button>} />;
   return (
     <div>
       <Title level={4} style={{ marginTop: 0 }}>
         Settings
       </Title>
-      <Paragraph type="secondary">
-        Loaded from system.yaml. Saving changes is not available yet. Builds and usable images are recorded in
-        images.yaml.
-      </Paragraph>
+      <DeviceLeaseSettings hostname={hostname} />
+      <Button href="#devices" style={{ marginBottom: 16 }}>Manage devices</Button>
+      <Paragraph type="secondary">The settings below come from system.yaml. Builds and usable images are recorded in images.yaml.</Paragraph>
       <Card title="Paths" style={{ marginBottom: 16 }}>
         <Descriptions
           column={1}

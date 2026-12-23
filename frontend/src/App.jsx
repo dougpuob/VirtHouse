@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, ConfigProvider, Layout, Menu, Splitter, Typography, notification, theme } from "antd";
-import { SettingOutlined } from "@ant-design/icons";
+import { HddOutlined, ClusterOutlined, KeyOutlined, UserOutlined, ReadOutlined, SettingOutlined } from "@ant-design/icons";
+import { AccessGate, Tokens, Users } from "./Access.jsx";
+import Devices from "./Devices.jsx";
+import PeerHosts from "./PeerHosts.jsx";
 import { Media, Templates } from "./Library.jsx";
 import Machines from "./Machines.jsx";
 import PackRun from "./PackRun.jsx";
 import Builder from "./Builder.jsx";
 import Resource from "./Resource.jsx";
 import HistoryPage from "./History.jsx";
+import VhCliDoc from "./Doc.jsx";
 import { DashboardView, SettingsView } from "./Home.jsx";
 
 const { Header, Content } = Layout;
@@ -53,9 +57,13 @@ const MODE_TO_HASH = {
   "builder-ready": "#builder/ready",
   resource: "#resource",
   iso: "#resource/iso",
-  passthrough: "#resource/passthrough",
+  devices: "#devices",
   history: "#history",
+  "api-token": "#api-token",
+  users: "#users",
+  "peer-hosts": "#peer-hosts",
   settings: "#settings",
+  "doc-vh-cli": "#doc/vh-cli",
 };
 
 function parseHash(rawHash) {
@@ -68,9 +76,11 @@ function parseHash(rawHash) {
   if (clean === "dashboard") return "dashboard";
   if (clean === "resource") return "resource";
   if (clean === "resource/iso" || clean === "iso") return "iso";
-  if (clean === "resource/passthrough" || clean === "passthrough") return "passthrough";
+  if (["devices", "devices/access", "resource/passthrough", "passthrough"].includes(clean)) return "devices";
   if (clean === "history") return "history";
+  if (clean === "peer-hosts" || clean === "users" || clean === "api-token") return clean;
   if (clean === "settings") return "settings";
+  if (clean === "doc" || clean === "doc/vh-cli") return "doc-vh-cli";
   if (clean === "machines" || clean.startsWith("machines/")) return "machines";
   return null;
 }
@@ -96,6 +106,10 @@ function libraryLabel(name, count) {
 }
 
 export default function App() {
+  return <AccessGate>{props => <Workspace {...props} />}</AccessGate>;
+}
+
+function Workspace({ session, setSession, logout, expired }) {
   const initialMode = parseHash(window.location.hash) || "dashboard";
   const [data, setData] = useState(EMPTY);
   const [error, setError] = useState("");
@@ -141,15 +155,15 @@ export default function App() {
     let stop = false;
     async function refresh() {
       try {
-        const [vmResponse, configResponse, hostResponse, imageResponse, shelfResponse, isoResponse] =
+        const [vmResponse, configResponse, hostResponse, imageResponse, isoResponse] =
           await Promise.all([
             fetch("/api/v1/vms"),
             fetch("/api/v1/config"),
             fetch("/api/v1/resources"),
             fetch("/api/v1/images"),
-            fetch("/ui/resource.json"),
             fetch("/api/v1/isos"),
           ]);
+        if (vmResponse.status === 401 && !stop) return expired();
         if (!vmResponse.ok) {
           if (!stop) setError("Cannot reach the VM API");
           return;
@@ -159,9 +173,8 @@ export default function App() {
         const host = hostResponse.ok ? await hostResponse.json() : null;
         let catalog = { builds: [], images: [] };
         if (imageResponse.ok) catalog = await imageResponse.json();
-        const shelfFile = shelfResponse.ok ? await shelfResponse.json() : { isos: [], devices: [] };
         const isos = isoResponse.ok ? await isoResponse.json() : [];
-        const shelf = { isos, devices: Array.isArray(shelfFile.devices) ? shelfFile.devices : [] };
+        const shelf = { isos };
         let packs = null;
         try {
           const packResponse = await fetch("/api/v1/builds");
@@ -343,11 +356,34 @@ export default function App() {
       label: "SYSTEM",
       children: [
         { key: "history", label: "History" + (data.currentErrors ? " · " + data.currentErrors : "") },
+        { key: "api-token", label: "API Token", icon: <KeyOutlined /> },
+        { key: "devices", label: "Devices", icon: <HddOutlined /> },
+        { key: "peer-hosts", label: "Peer Hosts", icon: <ClusterOutlined /> },
+        { key: "users", label: "Users", icon: <UserOutlined /> },
         { key: "settings", label: "Settings", icon: <SettingOutlined /> },
       ],
     },
+    {
+      type: "group",
+      label: "DOC",
+      children: [
+        { key: "doc-vh-cli", label: "VHCLI", icon: <ReadOutlined /> },
+      ],
+    },
   ];
-  const selectedKeys = mode === "machines" ? [selectedId ? "vm:" + selectedId : "host"] : [mode];
+  const menuProps = {
+    theme: "dark",
+    mode: "inline",
+    inlineIndent: 16,
+    selectedKeys: mode === "machines" ? [selectedId ? "vm:" + selectedId : "host"] : [mode],
+    onClick({ key }) {
+      setShowTemplateMenu(false);
+      if (key.startsWith("vm:")) {
+        setSelectedId(key.slice(3));
+        openPage("machines");
+      } else openPage(key);
+    },
+  };
   function install(draft) {
     setSeed(draft);
     openPage("builder-installing");
@@ -428,21 +464,13 @@ export default function App() {
         >
           <Splitter.Panel defaultSize={menuWidth()} min={154} max="48%" collapsible>
             <ConfigProvider theme={menuTheme}>
-              <Menu
-                theme="dark"
-                mode="inline"
-                inlineIndent={16}
-                style={{ height: "100%", overflow: "auto" }}
-                items={items}
-                selectedKeys={selectedKeys}
-                onClick={({ key }) => {
-                  setShowTemplateMenu(false);
-                  if (key.startsWith("vm:")) {
-                    setSelectedId(key.slice(3));
-                    openPage("machines");
-                  } else openPage(key);
-                }}
-              />
+              <nav style={{ height: "100%", display: "flex", flexDirection: "column", background: "#121e33" }}>
+                <Menu {...menuProps} style={{ flex: 1, overflow: "auto" }} items={items} />
+                {!session.legacy && <Button type="text" style={{ color: "#d3dcee", height: 42, borderTop: "1px solid #30405a" }}
+                  onClick={() => { if (!templateDirty.current || confirm("Discard unsaved changes and sign out?")) logout(); }}>
+                  Sign out · admin
+                </Button>}
+              </nav>
             </ConfigProvider>
           </Splitter.Panel>
           <Splitter.Panel min={0} style={{ display: "flex", flexDirection: "column" }}>
@@ -470,7 +498,7 @@ export default function App() {
                   key={vm?.id || "host"}
                   summary={vm ? vm.guest_ip : running.length + " running"}
                   onStart={() => openPage("builder-ready")}
-                  onDevices={() => openPage("passthrough")}
+                  onDevices={() => openPage("devices")}
                   onStop={() => changeMachine("stop")}
                   onReset={() => changeMachine("reset")}
                   onOpenVm={(id) => {
@@ -487,13 +515,7 @@ export default function App() {
                     />
                   )}
                   {mode === "templates" && <Templates install={install} dirtyRef={templateDirty} />}
-                  {mode === "passthrough" && (
-                    <Alert
-                      showIcon
-                      type="warning"
-                      message="Device preferences are local to this browser. Live passthrough is not yet supported."
-                    />
-                  )}
+                  {mode === "devices" && <Devices />}
                   {mode === "dashboard" ? (
                     <DashboardView
                       host={data.host}
@@ -504,7 +526,13 @@ export default function App() {
                       }}
                     />
                   ) : null}
-                  {mode === "settings" ? <SettingsView config={data.config} /> : null}
+                  {(mode === "peer-hosts" || mode === "users" || mode === "api-token") && (session.legacy ?
+                    <Alert type="info" showIcon message="The running host needs the new access API."
+                      description="Update the backend when its VMs and build tasks are idle." /> :
+                    mode === "peer-hosts" ? <PeerHosts /> : mode === "users" ? <Users setSession={setSession} /> : <Tokens />)}
+                  {mode === "settings" ? <SettingsView config={data.config} hostname={data.host?.hostname}
+                    onRetry={() => setMenuTick(v => v + 1)} /> : null}
+                  {mode === "doc-vh-cli" && <VhCliDoc />}
                   {taskPage && (task ?
                     <PackRun key={task.id} run={task}
                       onRefresh={()=>setMenuTick(t=>t+1)}
@@ -530,7 +558,7 @@ export default function App() {
                       onLaunchVm={launchVmFromImage}
                     />
                   ) : null}
-                  {mode === "resource" || mode === "passthrough" ? (
+                  {mode === "resource" ? (
                     <Resource
                       mode={mode}
                       config={data.config}
