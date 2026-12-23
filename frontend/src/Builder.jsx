@@ -858,7 +858,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
           </Empty>
         </Card>
       ) : (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(340px, 100%), 1fr))", gap: 16 }}>
           {images.map((img) => {
             const activeUsers = (Array.isArray(vms) ? vms : []).filter(
               (vm) => ACTIVE_VM_STATES.has(vm.status) && vm.base_image === img.file,

@@ -499,7 +499,7 @@ export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, o
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "#fff", borderBottom: "1px solid #f0f0f0" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "8px 12px", background: "#fff", borderBottom: "1px solid #f0f0f0" }}>
         <Text strong>{vm ? vm.name : (host && host.hostname) || "This host"}</Text>
         {vm ? <Tag color={statusColor(vm.status)}>{vm.status}</Tag> : null}
         <Text type="secondary">{summary}</Text>

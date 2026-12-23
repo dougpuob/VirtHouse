@@ -17,6 +17,17 @@ import { DashboardView, SettingsView } from "./Home.jsx";
 const { Header, Content } = Layout;
 const { Text } = Typography;
 
+const controlsTheme = {
+  components: {
+    Button: {
+      controlHeight: 42, controlHeightSM: 36, controlHeightLG: 50,
+      contentFontSize: 15, contentFontSizeSM: 14, contentFontSizeLG: 17,
+      onlyIconSize: 19, onlyIconSizeSM: 17, paddingInline: 16, paddingInlineSM: 10,
+    },
+    Segmented: { controlHeight: 42, controlHeightSM: 36, fontSize: 14 },
+  },
+};
+
 const menuTheme = {
   components: {
     Menu: {
@@ -24,7 +35,7 @@ const menuTheme = {
       darkItemSelectedBg: "#5149dd",
       darkGroupTitleColor: "#93a5c4",
       darkItemColor: "#d3dcee",
-      itemHeight: 36,
+      itemHeight: 42,
     },
   },
 };
@@ -134,7 +145,9 @@ function computeItem(vm) {
 }
 
 export default function App() {
-  return <AccessGate>{props => <Workspace {...props} />}</AccessGate>;
+  return <ConfigProvider theme={controlsTheme}>
+    <AccessGate>{props => <Workspace {...props} />}</AccessGate>
+  </ConfigProvider>;
 }
 
 function Workspace({ session, setSession, logout, expired }) {
@@ -463,7 +476,7 @@ function Workspace({ session, setSession, logout, expired }) {
       theme={{ algorithm: theme.compactAlgorithm, token: { colorPrimary: "#5149dd", borderRadius: 7 } }}
     >
       {notifyContext}
-      <Layout className={mode === "templates" ? "template-layout" : ""} style={{ height: "100dvh" }}>
+      <Layout className="template-layout" style={{ height: "100dvh" }}>
         <Header
           style={{
             display: "flex",
@@ -474,13 +487,13 @@ function Workspace({ session, setSession, logout, expired }) {
             background: "#121e33",
           }}
         >
-          {mode === "templates" && <button className="template-menu" aria-expanded={showTemplateMenu}
-            onClick={() => setShowTemplateMenu(v => !v)}>Menu</button>}
+          <button className="template-menu" aria-expanded={showTemplateMenu}
+            onClick={() => setShowTemplateMenu(v => !v)}>Menu</button>
           <Text strong style={{ color: "white", fontSize: 18 }}>
             VirtHouse
           </Text>
-          <Text style={{ color: "#abefdb" }}>{data.host?.hostname || location.hostname}</Text>
-          <Text style={{ color: "#cfdaed" }}>{meta}</Text>
+          <Text ellipsis style={{ color: "#abefdb" }}>{data.host?.hostname || location.hostname}</Text>
+          <Text className="host-resources" style={{ color: "#cfdaed" }}>{meta}</Text>
         </Header>
         <Splitter
           className={showTemplateMenu ? "show-menu" : ""}
@@ -514,7 +527,8 @@ function Workspace({ session, setSession, logout, expired }) {
                 flexDirection: "column",
               }}
             >
-              {error ? <Alert style={{ margin: 16 }} type="error" showIcon message={error} /> : null}
+              {error ? <Alert style={{ margin: 16 }} type="error" showIcon message={error}
+                action={<Button onClick={() => setMenuTick(v => v + 1)}>Retry</Button>} /> : null}
               {mode === "history" ? (
                 <HistoryPage />
               ) : mode === "machines" ? (
@@ -548,6 +562,9 @@ function Workspace({ session, setSession, logout, expired }) {
                   {mode === "dashboard" ? (
                     <DashboardView
                       host={data.host}
+                      onLaunch={() => readyCount ? openPage("builder-ready") : install({})}
+                      hasImages={readyCount > 0}
+                      onRetry={() => setMenuTick(v => v + 1)}
                       vms={data.vms}
                       onOpenVm={(id) => {
                         setSelectedId(id);

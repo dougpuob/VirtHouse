@@ -25,9 +25,10 @@ function items(pairs) {
   }));
 }
 
-export function DashboardView({ host, vms, onOpenVm }) {
+export function DashboardView({ host, vms, onOpenVm, onLaunch, hasImages, onRetry }) {
   const [view, setView] = useState("List");
-  if (!host) return <Alert type="warning" showIcon message="Host usage is not loaded." />;
+  if (!host) return <Alert type="warning" showIcon message="Host usage is not loaded."
+    action={<Button onClick={onRetry}>Retry</Button>} />;
   const running = vms.filter((vm) => ["pending", "starting", "booting", "ready"].includes(vm.status));
   const used = Math.max(0, host.memory_total_mb - host.memory_available_mb);
   const pct = host.memory_total_mb ? Math.round((used / host.memory_total_mb) * 100) : 0;
@@ -59,9 +60,13 @@ export function DashboardView({ host, vms, onOpenVm }) {
         </Col>
       </Row>
       <Card
+        className="machines-summary"
         style={{ marginTop: 16 }}
         title="Machines"
-        extra={<Segmented options={["List", "Grid"]} value={view} onChange={setView} />}
+        extra={<Space wrap>
+          <Segmented options={["List", "Grid"]} value={view} onChange={setView} />
+          <Button type="primary" onClick={onLaunch}>{hasImages ? "Launch RVM" : "Install OS"}</Button>
+        </Space>}
       >
         {view === "Grid" ? (
           <Row gutter={[12, 12]}>
@@ -84,6 +89,7 @@ export function DashboardView({ host, vms, onOpenVm }) {
         ) : (
           <Table
             size="small"
+            scroll={{ x: 480 }}
             pagination={false}
             rowKey="id"
             dataSource={vms}
