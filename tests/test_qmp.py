@@ -41,7 +41,7 @@ def test_assemble_snapshot_keeps_vm_resources() -> None:
             },
             {"device": "ide2-cd0", "inserted": None},
         ],
-        [{"device": "virtio0", "stats": {"rd_bytes": 3 * 1024 * 1024, "wr_bytes": 1024 * 1024}}],
+        [{"device": "virtio0", "stats": {"rd_bytes": 3 * 1024 * 1024 + 123, "wr_bytes": 1024 * 1024 + 1}}],
         {"enabled": True},
         {"qemu": {"major": 11, "minor": 0, "micro": 90}},
     )
@@ -55,6 +55,8 @@ def test_assemble_snapshot_keeps_vm_resources() -> None:
     assert view.blocks[0].virtual_mb == 512
     assert view.blocks[0].read_mb == 3
     assert view.blocks[0].written_mb == 1
+    assert view.blocks[0].read_bytes == 3 * 1024 * 1024 + 123
+    assert view.blocks[0].written_bytes == 1024 * 1024 + 1
     assert view.guest_agent is False
 
 

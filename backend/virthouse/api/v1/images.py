@@ -34,6 +34,12 @@ class PromoteRequest(BaseModel):
     file: str = Field(min_length=1)
 
 
+class ImageSettings(BaseModel):
+    display_name: str = Field(min_length=1, max_length=128)
+    default_cpus: int = Field(strict=True, ge=1)
+    default_memory_mb: int = Field(strict=True, ge=1024)
+
+
 class ImageError(Exception):
     """Promote or catalog update failed."""
 
@@ -51,17 +57,8 @@ def _enrich_catalog(catalog: ImageCatalog, bases: Path) -> ImageCatalog:
                 modified_at = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
             except OSError:
                 pass
-        enriched.append(
-            UsableImage(
-                name=item.name,
-                file=item.file,
-                status=item.status,
-                template_id=item.template_id,
-                bytes=size,
-                modified_at=modified_at,
-            )
-        )
-    return ImageCatalog(builds=list(catalog.builds), images=enriched)
+        enriched.append(item.model_copy(update={"bytes": size, "modified_at": modified_at}))
+    return catalog.model_copy(update={"images": enriched})
 
 
 @router.get("", response_model=ImageCatalog)
@@ -73,7 +70,7 @@ async def get_images(request: Request, config: ConfigDep) -> ImageCatalog:
 
 def publish_copy(source: Path, target: Path, name: str, catalog: ImageCatalog) -> None:
     """Publish a complete disk without replacing an existing catalog entry or file."""
-    if any(i.name == name or i.file == target.name for i in catalog.images) or os.path.lexists(target):
+    if any(name in (i.name, i.display_name) or i.file == target.name for i in catalog.images) or os.path.lexists(target):
         raise ImageError("This image already exists. Choose a new name.")
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".promote-") as tmp:
         with source.open("rb") as src:
@@ -143,6 +140,31 @@ async def delete_build_record(name: str, request: Request, config: ConfigDep) ->
     request.app.state.images = updated
     bases = Path(config.paths.bases).expanduser().resolve()
     return _enrich_catalog(updated, bases)
+
+
+@router.put("/{name}/settings", response_model=ImageCatalog)
+async def update_image_settings(name: str, body: ImageSettings, request: Request, config: ConfigDep) -> ImageCatalog:
+    catalog = request.app.state.images
+    entry = next((item for item in catalog.images if item.name == name), None)
+    if entry is None:
+        raise ImageError(f"image {name} not found.")
+    label = body.display_name.strip()
+    if not label:
+        raise ImageError("Enter an image name.")
+    if any(label in (i.name, i.display_name) for i in catalog.images if i is not entry):
+        raise ImageError("Another image already uses this name.")
+    if config.resources.max_vm_cpus and body.default_cpus > config.resources.max_vm_cpus:
+        raise ImageError(f"CPU limit: {config.resources.max_vm_cpus}.")
+    if config.resources.max_vm_memory_mb and body.default_memory_mb > config.resources.max_vm_memory_mb:
+        raise ImageError(f"Memory limit: {config.resources.max_vm_memory_mb} MB.")
+    updated = catalog.model_copy(deep=True)
+    item = updated.images[catalog.images.index(entry)]
+    item.display_name = label if label != name else ""
+    item.default_cpus = body.default_cpus
+    item.default_memory_mb = body.default_memory_mb
+    save_images(updated, getattr(request.app.state, "images_path", None) or DEFAULT_IMAGES_PATH)
+    request.app.state.images = updated
+    return _enrich_catalog(updated, Path(config.paths.bases).expanduser().resolve())
 
 
 @router.delete("/{name}", response_model=ImageCatalog)

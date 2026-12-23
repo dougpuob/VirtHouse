@@ -50,10 +50,20 @@ def _listen() -> tuple[socket.socket, int]:
 
 
 def test_home_page_is_served() -> None:
+    import hashlib
+
     app = create_app(_config(), manager=_Manager(None))
     with TestClient(app) as client:
         page = client.get("/")
-        script = client.get("/ui/assets/app.js")
+        for path in ('/', '/ui/', '/ui/index.html'):
+            assert client.get(path).headers['cache-control'] == 'no-cache'
+        for ext in ('css', 'js'):
+            asset = f'/ui/assets/app.{ext}'
+            response = client.get(asset)
+            assert response.status_code == 200
+            version = hashlib.sha256(response.content).hexdigest()[:12]
+            assert f'{asset}?v={version}' in page.text
+        script = client.get('/ui/assets/app.js')
     assert page.status_code == 200
     assert script.status_code == 200
     text = page.text + script.text

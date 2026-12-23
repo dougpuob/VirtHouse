@@ -14,12 +14,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from virthouse.api.deps import ConfigDep
+from virthouse.api.deps import ConfigDep, trusted_console
 from virthouse.build.errors import BuildError
-from virthouse.build.plan import preview_plan
+from virthouse.build.plan import cached_digest, iso_checksum, preview_plan
+from virthouse.config.images import save_images
 from virthouse.build.screen import instrument_hcl
 from virthouse.config.packer_templates import (
-    PackerTemplateError, load_template_file, packer_templates_dir,
+    PackerTemplateError, get_template, load_template_file, packer_templates_dir,
 )
 
 router = APIRouter(prefix="/library", tags=["library"])
@@ -27,7 +28,18 @@ KEY_FILE = Path.home() / ".config/virthouse/library.key"
 _edit_lock = Lock()
 
 
+def local_dev_access(request: Request) -> bool:
+    return os.getenv("VIRTHOUSE_OPEN_LIBRARY") == "1" and trusted_console(request)
+
+
+@router.get("/access")
+def access(request: Request):
+    return {"iso_key_required": not local_dev_access(request)}
+
+
 def require_key(request: Request) -> None:
+    if local_dev_access(request):
+        return
     supplied = request.headers.get("x-virthouse-key", "")
     expected = KEY_FILE.read_text().strip() if KEY_FILE.is_file() else ""
     if not expected or not secrets.compare_digest(expected.encode(), supplied.encode()):
@@ -70,6 +82,25 @@ async def upload(name: str, request: Request, config: ConfigDep):
     return {"name": target.name, "sha256": digest.hexdigest()}
 
 
+@router.delete("/isos/{name}", dependencies=[Depends(require_key)])
+async def delete_iso(name: str, request: Request, config: ConfigDep):
+    path = Path(config.paths.isos).expanduser() / name
+    if (Path(name).name != name or not name.endswith('.iso') or name.lower().startswith('virtio-win')
+            or path.is_symlink() or not path.is_file()):
+        raise HTTPException(404, 'Unknown ISO.')
+    if any(run.status == 'running' and run.iso == name for run in request.app.state.builds.list()):
+        raise HTTPException(409, 'This ISO is in use by a running build.')
+    checksum = path.with_name(name + '.sha256')
+    if os.path.lexists(checksum) and (checksum.is_symlink() or not checksum.is_file()):
+        raise HTTPException(409, 'Unexpected checksum file. Check the ISO directory.')
+    try:
+        checksum.unlink(missing_ok=True)
+        path.unlink()
+    except OSError as exc:
+        raise HTTPException(500, f'Could not delete ISO: {exc.strerror}') from exc
+    return {'name': name}
+
+
 class Edit(BaseModel):
     name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,128}\.ya?ml$")
     text: str = Field(max_length=1024 * 1024)
@@ -86,10 +117,64 @@ def require_template_access(request: Request) -> None:
         require_key(request)
 
 
+class Rename(BaseModel):
+    title: str = Field(min_length=1, max_length=128, pattern=r"\S")
+
+
+def save_title(request: Request, field: str, identity: str, body: Rename):
+    state = request.app.state
+    title = body.title.strip()
+    names = {**getattr(state.images, field), identity: title}
+    catalog = state.images.model_copy(update={field: names})
+    save_images(catalog, state.images_path)
+    state.images = catalog
+    return {"title": title}
+
+
+@router.put("/isos/{name}/title", dependencies=[Depends(require_key)])
+async def rename_iso(name: str, body: Rename, request: Request, config: ConfigDep):
+    path = Path(config.paths.isos).expanduser() / name
+    if not name.endswith(".iso") or name.startswith("virtio-win") or path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "Unknown ISO.")
+    digest = cached_digest(path)
+    if not digest:
+        if os.path.lexists(path.with_name(name + ".sha256")):
+            raise HTTPException(409, "Invalid ISO checksum file.")
+        try:
+            await run_in_threadpool(iso_checksum, path)
+        except OSError as exc:
+            raise HTTPException(500, "Could not cache ISO checksum.") from exc
+        digest = cached_digest(path)
+        if not digest:
+            raise HTTPException(409, "Missing ISO checksum.")
+    return save_title(request, "iso_names", digest.lower(), body)
+
+
+@router.put("/recipes/{template_id}/title", dependencies=[Depends(require_template_access)])
+async def rename_template(template_id: str, body: Rename, request: Request):
+    try:
+        template = get_template(template_id, packer_templates_dir())
+    except PackerTemplateError as exc:
+        raise HTTPException(404, "Unknown template.") from exc
+    return save_title(request, "template_names", template.id, body)
+
+
 @router.get("/recipes", dependencies=[Depends(require_template_access)])
-def recipes():
-    return [document(p) for p in sorted(packer_templates_dir().iterdir())
-            if p.is_file() and not p.is_symlink() and re.fullmatch(r"[a-zA-Z0-9][\w.-]*\.ya?ml", p.name)]
+def recipes(request: Request):
+    root = packer_templates_dir()
+    entries = []
+    for path in sorted(root.iterdir()):
+        if not path.is_file() or path.is_symlink() or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*\.ya?ml", path.name):
+            continue
+        doc = document(path)
+        try:
+            template = load_template_file(path, root=root)
+        except (PackerTemplateError, ValueError):
+            pass  # Keep invalid YAML accessible for repairs.
+        else:
+            doc.update(id=template.id, title=request.app.state.images.template_names.get(template.id, template.title))
+        entries.append(doc)
+    return entries
 
 
 @router.post("/recipes/preview", dependencies=[Depends(require_template_access)])

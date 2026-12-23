@@ -65,6 +65,26 @@ def test_images_endpoint_leaves_system_config_alone(tmp_path: Path) -> None:
     assert "images" not in config.json()
 
 
+def test_image_settings_preserve_disk_and_build_identity(tmp_path: Path) -> None:
+    path = _sample_catalog(tmp_path)
+    cfg = load_config(REPO_ROOT / "config" / "system.yaml")
+    cfg.paths.bases = str(tmp_path)
+    cfg.resources.max_vm_memory_mb = 8192
+    app = create_app(config=cfg, images_path=path, manager=_Manager())
+    url = "/api/v1/images/ubuntu2404-q35/settings"
+    settings = dict(display_name="Ubuntu Dev", default_cpus=2, default_memory_mb=6144)
+    with TestClient(app) as client:
+        assert client.put(url, json=settings).status_code == 200
+        assert client.put(url, json={**settings, "display_name": "   "}).status_code == 400
+        assert client.put(url, json={**settings, "default_cpus": 0}).status_code == 422
+        assert client.put(url, json={**settings, "default_memory_mb": 16384}).status_code == 400
+        image = client.get("/api/v1/images").json()["images"][0]
+    assert image["name"] == "ubuntu2404-q35"
+    assert image["file"] == "ubuntu2404-q35.qcow2"
+    assert settings.items() <= image.items()
+    assert load_images(path).images[0].model_dump() == image
+
+
 def test_save_images_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "images.yaml"
     catalog = ImageCatalog(builds=[], images=[])

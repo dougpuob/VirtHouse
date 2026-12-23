@@ -29,11 +29,45 @@ function Access({ value, onChange }) {
   );
 }
 
+function Rename({ item, libraryKey, setKey, keyRequired, onSaved, disabled }) {
+  const [title, setTitle] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const iso = Boolean(setKey);
+  async function save() {
+    if (busy || !title?.trim()) return;
+    setBusy(true);
+    try {
+      const path = iso ? "isos/" + encodeURIComponent(item.name) : "recipes/" + encodeURIComponent(item.id);
+      const result = await api(path + "/title", libraryKey, "PUT", { title: title.trim() });
+      onSaved(result.title);
+      setTitle(null);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <Button disabled={disabled} onClick={() => { setTitle(item.title || item.name); setError(""); }}>Rename</Button>
+    <Modal open={title !== null} title={iso ? "Rename ISO" : "Rename template"} okText="Save"
+      okButtonProps={{disabled: !title?.trim()}} confirmLoading={busy} onOk={save} onCancel={() => !busy && setTitle(null)}>
+      <p>{item.name}</p>
+      <label>Display name<Input maxLength={128} value={title ?? ""} onChange={e => setTitle(e.target.value)} onPressEnter={save} /></label>
+      {iso && <>
+        <p>Identical ISOs share this name. Computing a missing SHA-256 checksum can take a few minutes.</p>
+        {keyRequired && <Access value={libraryKey} onChange={setKey} />}
+      </>}
+      {error && <Alert type="error" message={error} />}
+    </Modal>
+  </>;
+}
+
 function sendFile(file, name, key, signal, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", "/api/v1/library/isos/" + encodeURIComponent(name));
-    xhr.setRequestHeader("X-VirtHouse-Key", key);
+    if (key) xhr.setRequestHeader("X-VirtHouse-Key", key);
     xhr.upload.onprogress = (e) => onProgress(Math.round((e.loaded / file.size) * 100));
     xhr.responseType = "json";
     xhr.onload = () =>
@@ -46,6 +80,13 @@ function sendFile(file, name, key, signal, onProgress) {
 }
 
 export function Media({ items, install, refresh }) {
+  const [deleting, setDeleting] = useState(null);
+  const [removing, setRemoving] = useState(false);
+  const [keyRequired, setKeyRequired] = useState(true);
+  useEffect(() => {
+    api("access").then(data => setKeyRequired(data.iso_key_required !== false))
+      .catch(() => setKeyRequired(true));
+  }, []);
   const [source, choose] = useState(null),
     [file, setFile] = useState(null),
     [url, setUrl] = useState("");
@@ -54,6 +95,20 @@ export function Media({ items, install, refresh }) {
     [error, setError] = useState(""),
     [progress, setProgress] = useState(null);
   const controller = useRef(null);
+  async function removeIso() {
+    if (!deleting || removing) return;
+    setRemoving(true);
+    try {
+      await api("isos/" + encodeURIComponent(deleting), key, "DELETE");
+      setNote(`${deleting} deleted.`);
+      setDeleting(null);
+      refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRemoving(false);
+    }
+  }
   useEffect(() => () => controller.current?.abort(), []);
   function close() {
     controller.current?.abort();
@@ -141,13 +196,22 @@ export function Media({ items, install, refresh }) {
           {
             title: "",
             render: (_, i) => (
-              <Button type="primary" onClick={() => install({ iso: i.name })}>
-                Install OS
-              </Button>
+              <Space wrap>
+                <Rename item={i} libraryKey={key} setKey={setKey} keyRequired={keyRequired} onSaved={refresh} />
+                <Button type="primary" onClick={() => install({ iso: i.name })}>Install OS</Button>
+                <Button danger onClick={() => { setError(""); setDeleting(i.name); }}>Delete</Button>
+              </Space>
             ),
           },
         ]}
       />
+      <Modal open={!!deleting} title="Delete ISO?" okText="Delete" onOk={removeIso}
+        okButtonProps={{ danger: true, disabled: keyRequired && !key }} confirmLoading={removing}
+        onCancel={() => { if (!removing) { setDeleting(null); setError(""); } }}>
+        <p style={{ overflowWrap: "anywhere" }}>Permanently delete <strong>{deleting}</strong> and its checksum from this host? Existing VM images will not be affected.</p>
+        {keyRequired && <Access value={key} onChange={setKey} />}
+        {error && <Alert type="error" message={error} />}
+      </Modal>
       <Modal
         open={!!source}
         destroyOnClose
@@ -156,10 +220,10 @@ export function Media({ items, install, refresh }) {
         onOk={submit}
         confirmLoading={progress !== null}
         okText="Save to host"
-        okButtonProps={{ disabled: !key }}
+        okButtonProps={{ disabled: keyRequired && !key }}
       >
         <Space direction="vertical" style={{ width: "100%" }}>
-          <Access value={key} onChange={setKey} />
+          {keyRequired && <Access value={key} onChange={setKey} />}
           {source === "url" ? (
             <>
               <Input
@@ -306,7 +370,7 @@ export function Templates({ install, dirtyRef }) {
       if (action === "load") {
         const list = await api("recipes", key);
         if (!list.length) throw Error("No YAML files found on this host.");
-        const match = list.find(f => f.name.replace(/\.ya?ml$/, "") === preview?.id);
+        const match = list.find(f => f.id === preview?.id);
         const first = match || list[0];
         setFiles(list.map(f => ({...f, draft:f.text})));
         setTabs([first.name]);
@@ -331,7 +395,7 @@ export function Templates({ install, dirtyRef }) {
         name: fileToCheck.name, revision: fileToCheck.revision, text: fileToCheck.draft,
       });
       if (save) {
-        setFiles(prev => prev.map(f => f.name === file.name ? {...result, draft:f.draft} : f));
+        setFiles(prev => prev.map(f => f.name === file.name ? {...f, ...result} : f));
       }
       if (action === "build") install({ template: result.id });
       else setNote(save ? "Saved to host" : "YAML, includes and VirtHouse schema validated.");
@@ -342,7 +406,7 @@ export function Templates({ install, dirtyRef }) {
     }
   }
   const entries = unlocked ? files : (templates || []).map(t => ({name:t.id, title:t.title}));
-  const matches = entries.filter(f => `${f.name} ${f.title || f.draft || ""}`.toLowerCase().includes(query));
+  const matches = entries.filter(f => `${f.name} ${f.title || ""} ${f.draft || ""}`.toLowerCase().includes(query));
   return <section className="recipes" onKeyDownCapture={e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
@@ -357,6 +421,10 @@ export function Templates({ install, dirtyRef }) {
           setTabs([]); setCurrent(""); setFiles([]); setKey(""); search(""); setError(""); setNote("");
           editor.current = null;
         }}>Lock</Button>}
+        {file?.id && <Rename key={file.id} item={file} libraryKey={key} disabled={busy} onSaved={title => {
+          setFiles(prev => prev.map(f => f.id === file.id ? {...f, title} : f));
+          setTemplates(prev => prev?.map(t => t.id === file.id ? {...t, title} : t) ?? null);
+        }} />}
         {file && <Button onClick={() => openSearchPanel(editor.current)}>Find</Button>}
         {(file || locked) && <>
           <Button disabled={busy} onClick={() => act("validate")}>Check YAML</Button>
@@ -385,7 +453,7 @@ export function Templates({ install, dirtyRef }) {
         <input value={query} placeholder={unlocked ? "Search files and contents" : "Search templates"} onChange={e => search(e.target.value.toLowerCase())} />
         <details open><summary>packer-templates</summary>
           {matches.map(f => <button key={f.name} disabled={busy} aria-pressed={f.name === (unlocked ? current : preview?.id)} onClick={() => select(f.name)}>
-            <i>Y</i>{f.name}{f.draft !== f.text && " *"}
+            <i>Y</i>{f.title || f.name}{f.draft !== f.text && " *"}
           </button>)}
           {!matches.length && <p>{templates === null ? "Loading..." : "No matching files"}</p>}
         </details>
@@ -401,7 +469,7 @@ export function Templates({ install, dirtyRef }) {
           })}
           {!tabs.length && <span className="active">{unlocked ? "Select a file" : "Template preview"}</span>}
         </div>
-        <div className="recipe-path">config / packer-templates / {unlocked ? current : preview?.id}</div>
+        <div className="recipe-path">{file?.title && `${file.title} · `}config / packer-templates / {unlocked ? current : preview?.id}</div>
         {locked && <div className="recipe-preview">
           <h2>{preview?.title || "Packer Templates"}</h2>
           <p>Unlock to edit YAML and inspect the generated Packer HCL and installation scripts before building.</p>

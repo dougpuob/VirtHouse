@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from virthouse.api.v1 import library
+from virthouse.config.images import ImageCatalog, load_images, upsert_build
 from virthouse.config.loader import load_config
 from virthouse.config.packer_templates import packer_templates_dir
 from virthouse.main import create_app
@@ -15,6 +16,7 @@ AUTH = {"X-VirtHouse-Key": "fixture-key"}
 
 @pytest.fixture
 def fixture(tmp_path, monkeypatch):
+    monkeypatch.delenv("VIRTHOUSE_OPEN_LIBRARY", raising=False)
     monkeypatch.delenv("VIRTHOUSE_OPEN_TEMPLATES", raising=False)
     cfg = load_config()
     cfg.paths.isos = str(tmp_path / "isos")
@@ -24,8 +26,45 @@ def fixture(tmp_path, monkeypatch):
     root = tmp_path / "templates"
     shutil.copytree(packer_templates_dir(), root)
     monkeypatch.setattr(library, "packer_templates_dir", lambda: root)
-    with TestClient(create_app(cfg)) as client:
+    cfg.paths.history = str(tmp_path / "history.db")
+    with TestClient(create_app(cfg, images=ImageCatalog(), images_path=tmp_path / "images.yaml")) as client:
         yield client, tmp_path
+
+
+def test_local_library_access(fixture, monkeypatch):
+    client, _ = fixture
+    local = TestClient(client.app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    path = "/api/v1/library"
+    assert local.get(path + "/access").json()["iso_key_required"]
+    monkeypatch.setenv("VIRTHOUSE_OPEN_LIBRARY", "1")
+    assert not local.get(path + "/access").json()["iso_key_required"]
+    assert local.get(path + "/recipes").status_code == 200
+    assert client.get("http://localhost" + path + "/recipes").status_code == 403
+    iso = path + "/isos/test.iso"
+    data = bytes(32769) + b"CD001"
+    assert local.put(iso, content=data, headers={"Origin": "https://other.example"}).status_code == 403
+    assert local.put(iso, content=data, headers={"Origin": "http://localhost"}).status_code == 200
+    assert local.put(iso + "/title", json={"title": "Test"}).status_code == 200
+
+
+def test_tailscale_library_access(fixture, monkeypatch):
+    client, tmp = fixture
+    origin = "https://dev.example.ts.net"
+    proxy = TestClient(client.app, base_url="https://127.0.0.1", headers={"Host": "dev.example.ts.net"})
+    path = "/api/v1/library/isos/test.iso/title"
+    iso = tmp / "isos" / "test.iso"
+    iso.parent.mkdir()
+    iso.write_bytes(b"fixture")
+    login = "developer@example.org"
+    headers = {"Tailscale-User-Login": login, "Origin": origin}
+    body = {"title": "Test"}
+    monkeypatch.setenv("VIRTHOUSE_TAILSCALE_LOGIN", login)
+    assert proxy.put(path, headers=headers, json=body).status_code == 403
+    monkeypatch.setenv("VIRTHOUSE_OPEN_LIBRARY", "1")
+    assert proxy.put(path, json=body).status_code == 403
+    assert proxy.put(path, headers={"Tailscale-User-Login": "other"}, json=body).status_code == 403
+    assert proxy.put(path, headers={**headers, "Origin": "https://other.example"}, json=body).status_code == 403
+    assert proxy.put(path, headers=headers, json=body).status_code == 200
 
 
 def test_upload(fixture):
@@ -40,6 +79,48 @@ def test_upload(fixture):
     assert client.put(path, headers=AUTH, content=data).status_code == 409
     assert (tmp / "isos/example.iso").read_bytes() == data
     assert client.get("/api/v1/isos").json()[0]["sha256"] == response.json()["sha256"]
+
+
+def test_iso_delete(fixture, monkeypatch):
+    from types import SimpleNamespace
+    client, tmp = fixture
+    url = '/api/v1/library/isos/example.iso'
+    iso = tmp / 'isos/example.iso'
+    assert client.put(url, headers=AUTH, content=bytes(32769) + b'CD001').is_success
+    assert client.delete(url).status_code == 403
+    runs = [SimpleNamespace(status='running', iso=iso.name)]
+    monkeypatch.setattr(client.app.state.builds, 'list', lambda: runs)
+    assert client.delete(url, headers=AUTH).status_code == 409
+    runs.clear()
+    iso.with_name('link.iso').symlink_to(iso)
+    assert client.delete('/api/v1/library/isos/link.iso', headers=AUTH).status_code == 404
+    assert client.delete(url, headers=AUTH).is_success
+    assert not iso.exists() and not iso.with_suffix('.iso.sha256').exists()
+    assert client.delete(url, headers=AUTH).status_code == 404
+
+
+def test_library_titles(fixture):
+    client, tmp = fixture
+    iso = tmp / "isos" / "ubuntu-24.04-live-server-amd64.iso"
+    iso.parent.mkdir()
+    iso.write_bytes(b"fixture")
+    url = f"/api/v1/library/isos/{iso.name}/title"
+    assert client.put(url, json={"title": "Lab"}).status_code == 403
+    assert client.put(url, headers=AUTH, json={"title": "Lab"}).status_code == 200
+    item = client.get("/api/v1/isos").json()[0]
+    assert item["name"] == iso.name and item["title"] == "Lab"
+    assert iso.read_bytes() == b"fixture"
+    doc = next(d for d in client.get("/api/v1/library/recipes", headers=AUTH).json() if d["id"] == item["recipe_id"])
+    url = f"/api/v1/library/recipes/{doc['id']}/title"
+    assert client.put(url, json={"title": "Server"}).status_code == 403
+    assert client.put(url, headers=AUTH, json={"title": "Server"}).status_code == 200
+    assert client.get("/api/v1/isos").json()[0]["recipe_title"] == "Server"
+    options = client.get("/api/v1/isos/os-options").json()
+    assert next(o for o in options if o["id"] == doc["id"])["title"] == "Server"
+    assert (tmp / "templates" / doc["name"]).read_text() == doc["text"]
+    catalog = upsert_build(load_images(tmp / "images.yaml"), "demo", "running")
+    assert catalog.iso_names == {item["sha256"]: "Lab"}
+    assert catalog.template_names == {doc["id"]: "Server"}
 
 
 def test_recipes(fixture):

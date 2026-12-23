@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from weakref import WeakValueDictionary
 from pathlib import Path
 from typing import Any
 
 from virthouse.vm.models import QmpBlock, QmpCpu, QmpView
 
 _MB = 1024 * 1024
+_agent_locks = WeakValueDictionary()
+
+
+def agent_lock(path: str) -> asyncio.Lock:
+    # Each VM has just one virtio-serial guest agent channel.
+    return _agent_locks.setdefault(path, asyncio.Lock())
 
 
 async def query_status(socket_path: Path, timeout: float = 2.0) -> str:
@@ -78,6 +86,8 @@ def assemble_snapshot(
                 virtual_mb=None if virtual is None else int(virtual) // _MB,
                 read_mb=int(counters.get("rd_bytes") or 0) // _MB,
                 written_mb=int(counters.get("wr_bytes") or 0) // _MB,
+                read_bytes=counters.get("rd_bytes"),
+                written_bytes=counters.get("wr_bytes"),
             )
         )
     cpu_rows = [
@@ -89,6 +99,7 @@ def assemble_snapshot(
         for cpu in cpus
     ]
     return QmpView(
+        sampled_at=time.monotonic(),
         status=str(status.get("status") or ""),
         running=bool(status.get("running")),
         kvm=bool(kvm.get("enabled")),
@@ -124,6 +135,11 @@ def parse_console_line(line: str) -> tuple[str, dict[str, Any] | None]:
 
 
 async def guest_agent_up(socket_path: Path, timeout: float = 0.4) -> bool:
+    async with agent_lock(str(socket_path)):
+        return await _ping_agent(socket_path, timeout)
+
+
+async def _ping_agent(socket_path: Path, timeout: float) -> bool:
     """Return whether qemu-ga answers guest-ping on this socket."""
     if not socket_path.exists():
         return False

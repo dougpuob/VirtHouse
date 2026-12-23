@@ -27,11 +27,16 @@ class UsableImage(BaseModel):
     file: str
     status: str
     template_id: str = ""
+    display_name: str = ""
+    default_cpus: int | None = Field(default=None, ge=1)
+    default_memory_mb: int | None = Field(default=None, ge=1024)
     bytes: int | None = None
     modified_at: str | None = None
 
 
 class ImageCatalog(BaseModel):
+    iso_names: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    template_names: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     builds: list[BuildRecord] = Field(default_factory=list)
     images: list[UsableImage] = Field(default_factory=list)
 
@@ -53,6 +58,7 @@ def save_images(catalog: ImageCatalog, path: str | Path | None = None) -> Path:
     catalog_path = Path(path).expanduser().resolve() if path is not None else DEFAULT_IMAGES_PATH.resolve()
     catalog_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
+        **catalog.model_dump(include={"iso_names", "template_names"}, exclude_defaults=True),
         "builds": [item.model_dump(exclude_defaults=True) for item in catalog.builds],
         "images": [
             item.model_dump(exclude={"bytes", "modified_at"}, exclude_defaults=True)
@@ -71,14 +77,14 @@ def upsert_build(catalog: ImageCatalog, name: str, status: str, template_id: str
         raise ValueError("build name is required")
     builds = [item for item in catalog.builds if item.name != leaf]
     builds.append(BuildRecord(name=leaf, status=status, template_id=template_id))
-    return ImageCatalog(builds=builds, images=list(catalog.images))
+    return catalog.model_copy(update={"builds": builds})
 
 
 def remove_build(catalog: ImageCatalog, name: str) -> ImageCatalog:
     """Remove one build row by name if present."""
     leaf = str(name).strip()
     builds = [item for item in catalog.builds if item.name != leaf]
-    return ImageCatalog(builds=builds, images=list(catalog.images))
+    return catalog.model_copy(update={"builds": builds})
 
 
 def upsert_image(catalog: ImageCatalog, name: str, file: str, status: str, template_id: str = "") -> ImageCatalog:
@@ -89,11 +95,11 @@ def upsert_image(catalog: ImageCatalog, name: str, file: str, status: str, templ
         raise ValueError("image name and file are required")
     images = [item for item in catalog.images if item.name != leaf]
     images.append(UsableImage(name=leaf, file=disk, status=status, template_id=template_id))
-    return ImageCatalog(builds=list(catalog.builds), images=images)
+    return catalog.model_copy(update={"images": images})
 
 
 def remove_image(catalog: ImageCatalog, name: str) -> ImageCatalog:
     """Remove one usable-image row by name if present."""
     leaf = str(name).strip()
     images = [item for item in catalog.images if item.name != leaf]
-    return ImageCatalog(builds=list(catalog.builds), images=images)
+    return catalog.model_copy(update={"images": images})

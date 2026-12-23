@@ -193,8 +193,9 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
                   <Radio checked={Boolean(active)} />
                   <List.Item.Meta
                     style={{ marginLeft: 12 }}
-                    title={item.name}
-                    description={match ? "Detected: " + match.title : "Operating system not detected from file name"}
+                    title={item.title || item.name}
+                    description={<>{item.title && item.title !== item.name && <div>{item.name}</div>}
+                      {match ? "Detected: " + match.title : "Operating system not detected from file name"}</>}
                   />
                   <Text type="secondary">{imageSize(item.bytes)}</Text>
                 </List.Item>
@@ -702,6 +703,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
     [catalog.images],
   );
   const [launchTarget, setLaunchTarget] = useState(null);
+  const [editing, setEditing] = useState(false);
   const [vmName, setVmName] = useState("");
   const [cpus, setCpus] = useState(4);
   const [memoryMb, setMemoryMb] = useState(4096);
@@ -713,26 +715,45 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
 
   const maxCpus = host && host.cpu_count ? Math.max(1, host.cpu_count) : 16;
 
-  function openLaunchModal(img) {
+  function openImageModal(img, edit = false) {
     const isWin = /win/i.test(img.name) || /win/i.test(img.file);
-    const defaultCpus = Math.min(isWin ? 6 : 4, maxCpus);
+    setEditing(edit);
     setLaunchTarget(img);
-    setVmName(img.name.replace(/-q35$/, ""));
-    setCpus(defaultCpus);
-    setMemoryMb(isWin ? 8192 : 4096);
+    setVmName(img.display_name || (edit ? img.name : img.name.replace(/-q35$/, "")));
+    setCpus(Math.min(img.default_cpus ?? (isWin ? 6 : 4), maxCpus));
+    setMemoryMb(img.default_memory_mb ?? (isWin ? 8192 : 4096));
     setLaunchError("");
   }
 
-  async function confirmLaunch() {
+  async function confirmImageModal() {
     if (!launchTarget || launching) return;
     const trimmed = vmName.trim();
     if (!trimmed) {
-      setLaunchError("Enter a VM name.");
+      setLaunchError(editing ? "Enter an image name." : "Enter a VM name.");
+      return;
+    }
+    if (!Number.isInteger(cpus) || cpus < 1 || cpus > maxCpus || !Number.isInteger(memoryMb) || memoryMb < 1024) {
+      setLaunchError(`Enter 1 to ${maxCpus} CPUs and at least 1024 MB of memory.`);
       return;
     }
     setLaunching(true);
     setLaunchError("");
     try {
+      if (editing) {
+        const response = await fetch(`/api/v1/images/${encodeURIComponent(launchTarget.name)}/settings`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ display_name: trimmed, default_cpus: cpus, default_memory_mb: memoryMb }),
+        });
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          setLaunchError(typeof body.detail === "string" ? body.detail : "Could not save image settings.");
+          return;
+        }
+        setLaunchTarget(null);
+        onRefresh();
+        return;
+      }
       const err = await onLaunchVm({
         name: trimmed,
         base_image: launchTarget.file,
@@ -833,7 +854,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
                 title={(
                   <Space size={8} wrap>
                     <CheckCircleOutlined style={{ color: "#389e0d" }} />
-                    <Text strong>{img.name}</Text>
+                    <Text strong ellipsis={{ tooltip: true }}>{img.display_name || img.name}</Text>
                   </Space>
                 )}
                 extra={(
@@ -849,6 +870,12 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
                 <div style={{ display: "grid", gridTemplateColumns: "92px minmax(0, 1fr)", rowGap: 6, columnGap: 8, fontSize: 13 }}>
                   <Text type="secondary">Disk file</Text>
                   <Text code ellipsis={{ tooltip: img.file }}>{img.file}</Text>
+                  {img.default_cpus && img.default_memory_mb ? (
+                    <>
+                      <Text type="secondary">Defaults</Text>
+                      <Text>{img.default_cpus} CPUs · {img.default_memory_mb} MB</Text>
+                    </>
+                  ) : null}
                   <Text type="secondary">Size on disk</Text>
                   <Text>{imageSize(img.bytes)}</Text>
                   <Text type="secondary">Updated</Text>
@@ -861,10 +888,11 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
                       type="primary"
                       size="small"
                       icon={<PlayCircleOutlined />}
-                      onClick={() => openLaunchModal(img)}
+                      onClick={() => openImageModal(img)}
                     >
                       Launch RVM
                     </Button>
+                    <Button size="small" onClick={() => openImageModal(img, true)}>Edit</Button>
                     <Button
                       size="small"
                       icon={<RedoOutlined />}
@@ -890,7 +918,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
                     </Tooltip>
                   ) : (
                     <Popconfirm
-                      title={"Delete base image \"" + img.name + "\"?"}
+                      title={"Delete base image \"" + (img.display_name || img.name) + "\"?"}
                       description={"This deletes " + img.file + " from disk and cannot be undone."}
                       okText="Delete"
                       okButtonProps={{ danger: true }}
@@ -915,14 +943,18 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
 
       <Modal
         open={Boolean(launchTarget)}
-        title={launchTarget ? "Launch RVM from " + launchTarget.name : "Launch RVM"}
-        okText="Launch RVM"
+        title={editing ? "Edit VM image" : "Launch RVM from " + (launchTarget?.display_name || launchTarget?.name || "")}
+        okText={editing ? "Save" : "Launch RVM"}
         confirmLoading={launching}
-        onOk={confirmLaunch}
+        onOk={confirmImageModal}
         onCancel={() => !launching && setLaunchTarget(null)}
       >
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
-          <Alert type="warning" showIcon message="Temporary disk. Destroy and Reset to base discard all guest writes." />
+          {editing ? (
+            <Alert type="info" showIcon message="CPU and memory defaults apply to future launches. The disk file and existing VMs won't change." />
+          ) : (
+            <Alert type="warning" showIcon message="Temporary disk. Destroy and Reset to base discard all guest writes." />
+          )}
           {launchError ? <Alert type="error" showIcon message={launchError} /> : null}
           <div>
             <Text>Base image</Text>
@@ -931,13 +963,14 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
             </div>
           </div>
           <div>
-            <Text>VM name</Text>
+            <Text>{editing ? "Image display name" : "VM name"}</Text>
             <Input
+              maxLength={editing ? 128 : undefined}
               value={vmName}
               onChange={(e) => setVmName(e.target.value)}
               placeholder="e.g. win11-dev"
               style={{ marginTop: 4 }}
-              onPressEnter={confirmLaunch}
+              onPressEnter={confirmImageModal}
             />
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -947,7 +980,8 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
                 min={1}
                 max={maxCpus}
                 value={cpus}
-                onChange={(v) => setCpus(v || 2)}
+                precision={0}
+                onChange={setCpus}
                 style={{ width: "100%", marginTop: 4 }}
               />
             </div>
@@ -957,7 +991,8 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
                 min={1024}
                 step={1024}
                 value={memoryMb}
-                onChange={(v) => setMemoryMb(v || 4096)}
+                precision={0}
+                onChange={setMemoryMb}
                 style={{ width: "100%", marginTop: 4 }}
               />
             </div>

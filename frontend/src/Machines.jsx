@@ -1,4 +1,7 @@
 import HostScreen from "./HostScreen.jsx";
+import { Monitor, GuestProcesses, useGuestStats } from "./Monitor.jsx";
+import SshTerminal from "./SshTerminal.jsx";
+import WorkingDirectory from "./WorkingDirectory.jsx";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Popconfirm, Card, ConfigProvider, Descriptions, Form, Input, Select, Space, Splitter, Table, Tabs, Tag, Typography } from "antd";
 import {
@@ -27,10 +30,12 @@ const VM_OPTIONS = [
   { value: "screen", label: "Screen view" },
   { value: "screen-control", label: "Screen control" },
   { value: "information", label: "Information" },
-  { value: "network", label: "Network" },
+  { value: "monitor", label: "Monitor" },
+  { value: "guest-processes", label: "Processes" },
+  { value: "directory", label: "Working Directory" },
   { value: "qmp", label: "QMP status" },
   { value: "qmp-console", label: "QMP console" },
-  { value: "ssh", label: "SSH connection list" },
+  { value: "ssh", label: "SSH console" },
 ];
 
 const LAYOUTS = [
@@ -49,7 +54,7 @@ function defaultPanes() {
   return {
     layout: "4",
     hostView: "overview",
-    vmViews: ["screen", "information", "network", "qmp"],
+    vmViews: ["screen", "information", "monitor", "qmp"],
     sizes: { "2h": ["50%", "50%"], "2v": ["50%", "50%"], "4": { cols: ["50%", "50%"], rows: ["50%", "50%"] } },
   };
 }
@@ -68,7 +73,7 @@ function loadPanes(hostPage) {
       hostViews: Array.isArray(saved.hostViews)?saved.hostViews:[loadHostView(saved),"host-screen","processes",""],
       layout: LAYOUTS.some((item) => item.id === saved.layout) ? saved.layout : "4",
       hostView: loadHostView(saved),
-      vmViews: Array.isArray(saved.vmViews) ? saved.vmViews : ["screen", "information", "network", "qmp"],
+      vmViews: Array.isArray(saved.vmViews) ? saved.vmViews.map(view => view === "network" ? "monitor" : view) : defaultPanes().vmViews,
       sizes: {
         "2h": pair(sizes["2h"]),
         "2v": pair(sizes["2v"]),
@@ -243,31 +248,34 @@ function ScreenControl({ vm, frameRef, note, setNote }) {
 }
 
 function SshList({ vm }) {
-  const [tabs, setTabs] = useState([{ id: 1, title: "SSH" }]);
+  const [tabs, setTabs] = useState([1]);
   const [active, setActive] = useState(1);
   const running = vm.status === "booting" || vm.status === "ready";
   return (
-    <Space direction="vertical" style={{ width: "100%" }}>
-      <Tabs
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 190 }}>
+      <Tabs size="small" tabBarStyle={{ marginBottom: 6 }}
         activeKey={String(active)}
         onChange={(key) => setActive(Number(key))}
         type="editable-card"
-        onEdit={(_target, action) => {
-          if (action !== "add") return;
-          const id = tabs.reduce((max, tab) => Math.max(max, tab.id), 0) + 1;
-          setTabs((prev) => [...prev, { id, title: `SSH ${id}` }]);
+        onEdit={(target, action) => {
+          if (action === "remove") {
+            const next = tabs.filter(id => id !== Number(target));
+            setTabs(next);
+            if (active === Number(target)) setActive(next.at(-1));
+            return;
+          }
+          const id = Math.max(...tabs) + 1;
+          setTabs([...tabs, id]);
           setActive(id);
         }}
-        items={tabs.map((tab) => ({ key: String(tab.id), label: tab.title, closable: false }))}
+        items={tabs.map(id => ({ key: String(id), label: `SSH ${id}`, closable: tabs.length > 1 }))}
       />
       {!running ? <Alert type="warning" showIcon message={`${vm.name} is ${vm.status}. There is no guest to connect to.`} /> : null}
       {running && !vm.ssh_port ? <Alert type="warning" showIcon message="No SSH port assigned. Restart the VM to enable forwarding." /> : null}
-      {running && vm.ssh_port ? (
-        <Alert type="info" showIcon message="Run on the VirtHouse host once the guest SSH server starts:"
-          description={<Text code copyable>{`ssh -p ${vm.ssh_port} virthouse@127.0.0.1`}</Text>} />
-      ) : null}
-      <Facts items={[["Guest", vm.guest_ip], ["Status", vm.status], ["Network", vm.subnet ? "Internal DHCP, user-mode NAT" : "—"]]} />
-    </Space>
+      {running && vm.ssh_port ? tabs.map(id => (
+        <SshTerminal key={`${id}:${vm.ssh_port}:${vm.pid}`} vm={vm} active={active === id} />
+      )) : null}
+    </div>
   );
 }
 
@@ -322,7 +330,7 @@ function HostProcesses({ host }) {
   );
 }
 
-function CellView({ view, vm, vms, host, qmp, frameRef, screenNote, setScreenNote, ownsScreen, expanded, onExpand, onOpenVm }) {
+function CellView({ view, vm, vms, host, qmp, guest, processPeriod, setProcessPeriod, frameRef, screenNote, setScreenNote, ownsScreen, expanded, onExpand, onOpenVm }) {
   if (view === "overview") return <HostOverview host={host} vms={vms} onOpenVm={onOpenVm} />;
   if (view === "host-screen") return <HostScreen expanded={expanded} onExpand={onExpand} />;
   if (view === "processes") return <HostProcesses host={host} />;
@@ -346,7 +354,7 @@ function CellView({ view, vm, vms, host, qmp, frameRef, screenNote, setScreenNot
       </div>
     );
   }
-  if (!vm && ["screen-control", "information", "network", "qmp", "qmp-console", "ssh"].includes(view)) {
+  if (!vm && ["screen-control", "information", "monitor", "guest-processes", "directory", "qmp", "qmp-console", "ssh"].includes(view)) {
     return <Text type="secondary">Select a machine in the menu.</Text>;
   }
   if (view === "screen-control") return <ScreenControl vm={vm} frameRef={frameRef} note={screenNote} setNote={setScreenNote} />;
@@ -360,7 +368,9 @@ function CellView({ view, vm, vms, host, qmp, frameRef, screenNote, setScreenNot
       </Space>
     );
   }
-  if (view === "network") return <Facts items={[["Subnet", vm.subnet], ["Gateway", vm.gateway], ["Guest", vm.guest_ip]]} />;
+  if (view === "monitor") return <Monitor key={`${vm.id}:${vm.pid}`} vm={vm} guest={guest} qmp={qmp?.id === vm.id ? qmp : null} />;
+  if (view === "guest-processes") return <GuestProcesses key={vm.id} guest={guest} period={processPeriod} onPeriodChange={setProcessPeriod} />;
+  if (view === "directory") return <WorkingDirectory key={`${vm.id}:${vm.pid}`} id={vm.id} />;
   if (view === "qmp") {
     if (!qmp || qmp.id !== vm.id) return <Text type="secondary">Waiting for QEMU.</Text>;
     if (qmp.error) return <Alert type="error" showIcon message={qmp.error} />;
@@ -397,6 +407,9 @@ export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, o
   const def=LAYOUTS.find(item=>item.id===panes.layout)||LAYOUTS[3];
   const views=(hostPage?(panes.hostViews||["overview","host-screen","processes",""]):panes.vmViews).slice(0,def.cols*def.rows);
   const screenIndex=views.indexOf(hostPage?"host-screen":"screen");
+  const [processPeriod, setProcessPeriod] = useState(5);
+  const network = useGuestStats(vm, views.includes("monitor"), false, 3);
+  const processes = useGuestStats(vm, false, views.includes("guest-processes"), processPeriod);
 
   function save(next) {
     setPanes(next);
@@ -445,6 +458,9 @@ export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, o
           vms={vms || []}
           host={host}
           qmp={qmp}
+          guest={view === "guest-processes" ? processes : network}
+          processPeriod={processPeriod}
+          setProcessPeriod={setProcessPeriod}
           frameRef={view === "screen" || view === "screen-control" ? frameRef : { current: null }}
           screenNote={screenNote}
           setScreenNote={setScreenNote}

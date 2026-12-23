@@ -101,8 +101,10 @@ def create_app(
     index = _FRONTEND / "index.html"
 
     @app.get("/")
+    @app.get("/ui/", include_in_schema=False)
+    @app.get("/ui/index.html", include_in_schema=False)
     async def home() -> FileResponse:
-        return FileResponse(index)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     if _FRONTEND.is_dir():
         app.mount("/ui", StaticFiles(directory=_FRONTEND, html=True), name="ui")

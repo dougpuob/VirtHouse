@@ -307,7 +307,6 @@ export default function App() {
       type: "group",
       label: "COMPUTE",
       children: [
-        { key: "host", label: "Host workspace" },
         ...data.vms.map((v) => ({ key: "vm:" + v.id, label: v.name + " · " + v.status })),
       ],
     },
@@ -315,8 +314,8 @@ export default function App() {
       type: "group",
       label: "LIBRARY",
       children: [
-        { key: "iso", label: libraryLabel("ISO Files", data.shelf.isos.length) },
         { key: "builder-ready", label: libraryLabel("VM Images", readyCount) },
+        { key: "iso", label: libraryLabel("ISO Files", data.shelf.isos.length) },
         { key: "templates", label: "Packer Templates" },
       ],
     },
@@ -438,8 +437,8 @@ export default function App() {
                 selectedKeys={selectedKeys}
                 onClick={({ key }) => {
                   setShowTemplateMenu(false);
-                  if (key === "host" || key.startsWith("vm:")) {
-                    setSelectedId(key === "host" ? null : key.slice(3));
+                  if (key.startsWith("vm:")) {
+                    setSelectedId(key.slice(3));
                     openPage("machines");
                   } else openPage(key);
                 }}

@@ -58,6 +58,8 @@ class QmpBlock(BaseModel):
     virtual_mb: int | None = None
     read_mb: int = 0
     written_mb: int = 0
+    read_bytes: int | None = None
+    written_bytes: int | None = None
 
 
 class QmpView(BaseModel):
@@ -73,6 +75,7 @@ class QmpView(BaseModel):
     memory_plugged_mb: int
     blocks: list[QmpBlock]
     guest_agent: bool = False
+    sampled_at: float | None = None
 
 
 class QmpCommand(BaseModel):
