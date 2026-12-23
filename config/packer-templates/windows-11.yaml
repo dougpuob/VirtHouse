@@ -10,8 +10,8 @@ vm_name: windows-q35.qcow2
 disk_size: "81920M"
 machine_type: q35
 # The target disk is attached as SATA (AHCI) by plan.py; see the comment there.
-cpus: "4"
-memory: "4096"
+cpus: "2"
+memory: "2048"
 firmware: uefi
 efi_code: /usr/share/OVMF/OVMF_CODE_4M.fd
 efi_vars: /usr/share/OVMF/OVMF_VARS_4M.fd
