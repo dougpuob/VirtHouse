@@ -356,6 +356,12 @@ provisioners:
               Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
       }
       if (-not $pwshPath -or -not (Test-Path -LiteralPath $pwshPath)) { throw 'pwsh.exe not found after installing Microsoft.PowerShell' }
+      # An installed pwsh can still fail during runtime startup on older Windows builds.
+      $probe = Start-Process -FilePath $pwshPath -ArgumentList '-NoProfile -NonInteractive -Command exit' -Wait -PassThru -WindowStyle Hidden
+      if ($probe.ExitCode -ne 0) {
+          Write-Warning 'PowerShell 7 failed to start; using Windows PowerShell for SSH.'
+          $pwshPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+      }
       if (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\OpenSSH')) { New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force | Out-Null }
       New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name 'DefaultShell' -Value $pwshPath -PropertyType String -Force | Out-Null
       Write-Output "==> OpenSSH DefaultShell = $pwshPath"
@@ -391,7 +397,10 @@ provisioners:
       }
       $bad = Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\VEN_1AF4*' -and $_.Status -ne 'OK' }
       if ($bad) { throw "VirtIO device error: $($bad.InstanceId)" }
-      foreach ($exe in 'git','python','python3','uv','pwsh','winget') {
+      $sshShell = (Get-ItemProperty 'HKLM:\SOFTWARE\OpenSSH').DefaultShell
+      & $sshShell -NoProfile -NonInteractive -Command 'exit 0'
+      if ($LASTEXITCODE -ne 0) { throw 'SSH default shell failed to start' }
+      foreach ($exe in 'git','python','python3','uv','winget') {
           $version = & $exe --version
           if ($LASTEXITCODE -ne 0 -or !$version) { throw "Version check failed: $exe" }
           if ($exe -like 'python*' -and $version -notmatch '^Python 3\.15\.') { throw "Wrong Python: $version" }
