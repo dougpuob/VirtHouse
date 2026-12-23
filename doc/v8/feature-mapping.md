@@ -11,7 +11,7 @@
 | Builder.jsx handleRetry → build/runner.py start | overwrite can recursively remove a same-name work directory | Fresh attempt path per execution. A failed retry cannot touch its source or previous results. |
 | api/v1/builds.py _catalog_status_hook and _promote_finished | Done triggers copy to bases by name. Promotion failure can leave done without a usable image. Same-name output can replace the old target. | Verify and register a new immutable ID atomically. Reconcile disk presence rather than trusting done. |
 | api/v1/images.py delete_image and delete_build_record | Active VM check cannot see all backing dependencies. Non-done work removal can delete a folder. | All destructive paths use a single target-side graph and lease check, including legacy calls. |
-| Resource.jsx and pass.js → vm/manager.py _reject_unsupported | Browser-local permission design exists. Backend rejects passthrough and non-basic readiness. | Treat local records as suggestions only. Never import an allow grant silently. Gate device execution on host verification. |
+| Devices.jsx → api/devices.py and host/devices.py | Runner jobs can claim one enabled device through a local or paired host. Generic VM specs still reject raw passthrough. | Verify real hardware before enabling. Keep device, runner and peer permissions separate. |
 
 ## UI and service parity
 
@@ -30,8 +30,8 @@
 | Machines.jsx QMP status, KVM, CPUs, guest agent, disk sizes and I/O. vm/qmp.py monitor or JSON commands | Retain both input paths, command results and unavailable state. Do not fabricate missing agent metrics. |
 | screen.js, Machines.jsx and novnc.js provide display, expansion, PNG, WebM, desktop keys and text entry | Control the same live screen. Test disconnected, duplicate and recording states. |
 | vm/manager.py, process.py, overlay.py and resources.py cover process supervision, timeouts, capacity, VNC and overlay cleanup | Preserve startup errors and readiness signals. Verify clean process exit, port reuse and stopped-disk retention by policy. |
-| Resource.jsx resource summary and ISO selection, iso.js, build/plan.py media discovery, checksum cache, recipe and companion media checks | Library ISO Files and host device counts replace the summary landing page. Preserve selection through Workbench. |
-| Resource.jsx device allow, name, guest PCI slot, restore policy and eligibility | Host PCIe and USB views. Preserve editable mapping and validation, add authoritative inventory and leases. |
+| Resource.jsx resource summary and ISO selection, iso.js, build/plan.py media discovery, checksum cache, recipe and companion media checks | Library ISO Files and host device counts replace the summary landing page. Preserve selection through Templates. |
+| Devices.jsx live inventory and access controls | Show locked countdown, occupied duration and recovery holds. Driver rebinding and custom guest slots remain outside the runner flow. |
 | Builder.jsx Installing selects ISO, OS, advanced parameters and name. packer.js, config/packer_templates.py, build/plan.py and hcl.py resolve templates and installation files. | Simple Build preserves explicit template overrides, renamed ISO, Ubuntu autoinstall, Windows unattended install and VirtIO checks. |
 | PackRun.jsx and build/runner.py show current activity, elapsed time, live VNC, screenshots, auto-scroll, copy log, cancel and result navigation | Stage workspace keeps live and historical detail. Preserve one running build per host until scheduling is proven. |
 | Builder.jsx Failure shows failed and cancelled items, error summary, screenshots, full log, retry and removal | Attempts view retains diagnostics. Retry uses pinned inputs. Prune previews what will disappear. |

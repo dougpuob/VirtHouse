@@ -4,7 +4,7 @@
 
 ## One execution model
 
-Workbench creates a durable job. Simple Build is a one-stage pipeline. A job may wait for ISO, template, host capacity, a device or approval without allocating a disk. A stage has one source. Fork creates a separate job. No automatic parallel branches or block merging in the first release.
+Start Install in Templates creates a durable job. Simple Build is a one-stage pipeline. A job may wait for ISO, template, host capacity, a device or approval without allocating a disk. A stage has one source. Fork creates a separate job. No automatic parallel branches or block merging in the first release.
 
 ```mermaid
 stateDiagram-v2
@@ -71,7 +71,7 @@ Match reusable stages by pinned parent, resolved inputs, scripts, ISO digest, bu
 
 ```mermaid
 sequenceDiagram
-    participant W as Workbench
+    participant W as Templates
     participant J as Forge scheduler
     participant C as Catalog
     participant P as Packer
