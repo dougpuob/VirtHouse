@@ -2,12 +2,65 @@
 QEMU multi-instance management system with WebUI, RESTful API, ephemeral overlays, and device passthrough.
 
 
+## Start VirtHouse with systemd
+
+Run these commands as the user who owns the existing systemd service, without `sudo`:
+
+```bash
+systemctl --user start virthouse
+systemctl --user status virthouse
 ```
-export XDG_RUNTIME_DIR=/run/user/1000
-export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
-export VIRTHOUSE_PORT=8080
-.venv/bin/python -m virthouse
+
+Run `tailscale serve status` to find the HTTPS URL. Open it from a device
+on the tailnet. Tailscale Serve
+handles HTTPS on port 443 and forwards requests to VirtHouse over HTTP at
+<http://127.0.0.1:8080>. The HTTP listener is accessible only on the host.
+
+```bash
+tailscale serve status                 # Check the HTTPS forwarding rule
+journalctl --user -u virthouse -f      # Follow service logs
 ```
+
+**Warning:** Stopping or restarting VirtHouse stops its managed VMs and deletes
+their temporary disk overlays. Save important guest data outside the VM first.
+
+| Action | Command |
+| --- | --- |
+| Restart after backend changes | `systemctl --user restart virthouse` |
+| Stop the service | `systemctl --user stop virthouse` |
+
+## Start at boot
+
+To start the service at boot without an interactive login, enable the user
+service and user lingering. Check both settings first.
+
+```bash
+systemctl --user is-enabled virthouse  # Expected: enabled
+loginctl show-user "$USER" -p Linger  # Expected: Linger=yes
+```
+
+To re-enable automatic startup for the installed service:
+
+```bash
+loginctl enable-linger "$USER"
+systemctl --user enable --now virthouse
+```
+
+The unit is `~/.config/systemd/user/virthouse.service`. Host-specific settings
+are in `~/.config/systemd/user/virthouse.service.d/virthouse-local.conf`.
+After editing either file, run `systemctl --user daemon-reload`, then restart
+the service when it is safe to stop the VMs.
+
+## Run in the foreground
+
+For local development, run this from the repository root **instead of** the
+systemd service. Port 8080 must be free. This command does not load the
+service's environment overrides.
+
+```bash
+VIRTHOUSE_HOST=127.0.0.1 VIRTHOUSE_PORT=8080 .venv/bin/python -m virthouse
+```
+
 
 ## VM image defaults
 
