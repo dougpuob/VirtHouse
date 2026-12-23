@@ -1,3 +1,5 @@
+iso_names:
+  7b052573ba7894c9924e3e87ba732ccd354d18cb75a883efa9b900ea125bfd51: windows-server-2025(26100.32230.260111-0550)
 builds:
 - name: windows-q35
   status: done
@@ -6,55 +8,50 @@ builds:
   template_id: windows-11
 - name: ubuntu2404-q35
   status: done
-- name: windows-q35-2
-  status: cancelled
-  template_id: windows-11
-- name: win11-verified
-  status: cancelled
-  template_id: windows-11
-- name: win11-tools
-  status: failed
-  template_id: windows-11
-- name: win11-tools-r2
-  status: failed
-  template_id: windows-11
-- name: win11-tools-r3
-  status: failed
-  template_id: windows-11
-- name: win11-tools-r4
-  status: failed
-  template_id: windows-11
-- name: win11-tools-r5
-  status: failed
-  template_id: windows-11
-- name: win11-tools-r6
-  status: failed
-  template_id: windows-11
-- name: win11-tools-r7
-  status: failed
-  template_id: windows-11
 - name: win11-tools-r8
   status: done
   template_id: windows-11
+- name: windows-q35-2
+  status: done
+  template_id: windows-11
+- name: windows-q35-3
+  status: done
+  template_id: windows-11
+- name: windows-server-2025-q35
+  status: done
+  template_id: windows-server-2025
+- name: ubuntu2404-q35-2
+  status: done
+  template_id: ubuntu-24.04-desktop
 - name: windows-q35-4
   status: done
   template_id: windows-11
   managed_ssh: windows
 images:
-- name: windows-q35
-  file: windows-q35.qcow2
-  status: usable
-- name: windows-11-test
-  file: windows-11-test.qcow2
+- name: windows-q35-3
+  file: windows-q35-3.qcow2
   status: usable
   template_id: windows-11
-- name: ubuntu2404-q35
-  file: ubuntu2404-q35.qcow2
+  display_name: windows-11
+  default_cpus: 2
+  default_memory_mb: 4096
+  auto_destroy_minutes: 10
+- name: windows-server-2025-q35
+  file: windows-server-2025-q35.qcow2
   status: usable
-- name: win11-tools-r8
-  file: win11-tools-r8.qcow2
+  template_id: windows-server-2025
+  display_name: windows-server-2025
+  default_cpus: 2
+  default_memory_mb: 4096
+  auto_destroy_minutes: 10
+- name: ubuntu2404-q35-2
+  file: ubuntu2404-q35-2.qcow2
   status: usable
-  template_id: windows-11
+  template_id: ubuntu-24.04-desktop
+  display_name: ubuntu2404
+  default_cpus: 2
+  default_memory_mb: 4096
+  auto_destroy_minutes: 10
 - name: windows-q35-4
   file: windows-q35-4.qcow2
   status: usable
