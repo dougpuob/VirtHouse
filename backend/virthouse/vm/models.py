@@ -6,6 +6,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from virthouse.config.images import ManagedSSH
+
 
 class VmSpec(BaseModel):
     """What one VM should be. This is not system config."""
@@ -32,6 +34,7 @@ class RuntimeRecord(BaseModel):
     cpus: int
     memory_mb: int
     device_id: str | None = None
+    managed_ssh: ManagedSSH | None = None
     pid: int | None = None
     started_at: datetime | None = None
     auto_destroy_minutes: int = 0

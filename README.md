@@ -21,6 +21,20 @@ guest changes. The base image stays intact. **Reset to base** starts a fresh
 timer. Set **Auto-destroy after (minutes)** to 0 to disable it. CLI jobs
 keep their existing time limits.
 
+### Managed SSH
+
+The Windows 11, Windows 11 Dev Tools and Windows Server 2025 templates inherit
+`managed_ssh: windows` from `windows-11-dev.yaml`. An ISO install records this
+setting in the build and its published image. New image names and numbered
+copies built from these templates need no systemd allowlist update.
+
+The web console and `vh` use a per-boot key for the `virthouse` account. The
+guest must have SSH and QEMU Guest Agent running. For an existing compatible
+image, set `managed_ssh: windows` or `managed_ssh: ubuntu` on the image entry
+in `config/images.yaml` and restart the backend when idle. Images without a
+setting still use the host's existing SSH allowlists. A VM launch request
+cannot enable managed SSH on an arbitrary disk.
+
 ## Administrator and remote runners
 
 The Web UI has one account, `admin`. Sign in initially with `admin` / `admin` through localhost or the configured Tailscale console and confirm a non-empty password. You can keep the current password. Use **SYSTEM → Users** to change it later. This signs out other browser sessions. Admin sessions expire after 12 hours or a service restart. The host stores the salted password verifier and token hashes in `access.db` next to the history database. Keep this file private and include it in backups.

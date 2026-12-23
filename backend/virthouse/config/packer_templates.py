@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
+from virthouse.config.images import ManagedSSH
 from virthouse.config.loader import DEFAULT_CONFIG_PATH
 
 DEFAULT_PACKER_TEMPLATES_DIR = DEFAULT_CONFIG_PATH.parent / "packer-templates"
@@ -42,6 +43,7 @@ class PackerTemplate(BaseModel):
     id: str
     title: str
     iso_match: str = ""
+    managed_ssh: ManagedSSH | None = None
     name: str = ""
     vm_name: str = ""
     disk_size: str = "40960M"
@@ -187,6 +189,7 @@ def load_template_file(path: str | Path, root: str | Path | None = None) -> Pack
             "id",
             "title",
             "iso_match",
+            "managed_ssh",
             *_DRAFT_KEYS,
             "disk_interface",
             "net_device",

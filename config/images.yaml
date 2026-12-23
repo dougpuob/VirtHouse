@@ -39,6 +39,7 @@ builds:
 - name: windows-q35-4
   status: done
   template_id: windows-11
+  managed_ssh: windows
 images:
 - name: windows-q35
   file: windows-q35.qcow2
@@ -58,6 +59,7 @@ images:
   file: windows-q35-4.qcow2
   status: usable
   template_id: windows-11
+  managed_ssh: windows
   default_cpus: 2
   default_memory_mb: 4096
   auto_destroy_minutes: 10

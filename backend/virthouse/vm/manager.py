@@ -313,8 +313,9 @@ class VmManager:
             if not kvm:
                 logger.warning("Cannot access /dev/kvm; using slower TCG for %s", record.id)
             images = self._catalog().images if self._catalog else []
-            template_id = next((i.template_id for i in images if i.file == spec.base_image), "")
-            firmware, sata = _boot_options(spec, template_id)
+            image = next((i for i in images if i.file == spec.base_image), None)
+            record.managed_ssh = image.managed_ssh if image and image.status == "usable" else None
+            firmware, sata = _boot_options(spec, image.template_id if image else "")
             proc = process_mod.spawn(
                 process_mod.qemu_argv(
                     self._config.qemu.binary,

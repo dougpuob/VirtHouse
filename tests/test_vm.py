@@ -223,6 +223,26 @@ async def test_vm_start_timestamp_tracks_each_qemu_launch(tmp_path, monkeypatch)
     assert vm.started_at is None
 
 
+async def test_managed_ssh_comes_only_from_the_booted_catalog_image(tmp_path, monkeypatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+    from virthouse.config.images import ImageCatalog, upsert_image
+    from virthouse.vm import manager
+
+    cfg = _config()
+    cfg.paths.bases = cfg.paths.overlays = cfg.paths.qmp = str(tmp_path)
+    catalog = upsert_image(ImageCatalog(), "demo", "base.qcow2", "usable", "windows-11", "windows")
+    vms = manager.VmManager(cfg, catalog=lambda: catalog)
+    monkeypatch.setattr(vms, "_ensure_capacity", lambda spec: None)
+    monkeypatch.setattr(vms, "_watch", AsyncMock())
+    monkeypatch.setattr(manager.overlay_mod, "create_overlay", Mock())
+    monkeypatch.setattr(manager.process_mod, "spawn", Mock(return_value=Mock(pid=123)))
+    for file, expected in [("base.qcow2", "windows"), ("unlisted.qcow2", None)]:
+        (tmp_path / file).touch()
+        vm = await vms.start(VmSpec(name="demo", base_image=file, cpus=2, memory_mb=4096, managed_ssh="ubuntu"))
+        assert vm.managed_ssh == expected
+        await vms.delete(vm.id)
+
+
 async def test_auto_destroy_after_reset_removes_only_temporary_disk(tmp_path, monkeypatch) -> None:
     import asyncio
     from unittest.mock import AsyncMock, Mock

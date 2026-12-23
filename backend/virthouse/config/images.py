@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from virthouse.config.loader import DEFAULT_CONFIG_PATH
 
 DEFAULT_IMAGES_PATH = DEFAULT_CONFIG_PATH.parent / "images.yaml"
+ManagedSSH = Literal["windows", "ubuntu"]
 
 
 class BuildRecord(BaseModel):
@@ -18,6 +20,7 @@ class BuildRecord(BaseModel):
     name: str
     status: str
     template_id: str = Field(default="", exclude_if=lambda value: not value)
+    managed_ssh: ManagedSSH | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class UsableImage(BaseModel):
@@ -27,6 +30,7 @@ class UsableImage(BaseModel):
     file: str
     status: str
     template_id: str = ""
+    managed_ssh: ManagedSSH | None = None
     display_name: str = ""
     default_cpus: int | None = Field(default=2, ge=1)
     default_memory_mb: int | None = Field(default=4096, ge=1024)
@@ -71,13 +75,14 @@ def save_images(catalog: ImageCatalog, path: str | Path | None = None) -> Path:
     return catalog_path
 
 
-def upsert_build(catalog: ImageCatalog, name: str, status: str, template_id: str = "") -> ImageCatalog:
+def upsert_build(catalog: ImageCatalog, name: str, status: str, template_id: str = "",
+                 managed_ssh: ManagedSSH | None = None) -> ImageCatalog:
     """Insert or replace one build row by name."""
     leaf = str(name).strip()
     if not leaf:
         raise ValueError("build name is required")
     builds = [item for item in catalog.builds if item.name != leaf]
-    builds.append(BuildRecord(name=leaf, status=status, template_id=template_id))
+    builds.append(BuildRecord(name=leaf, status=status, template_id=template_id, managed_ssh=managed_ssh))
     return catalog.model_copy(update={"builds": builds})
 
 
@@ -88,14 +93,15 @@ def remove_build(catalog: ImageCatalog, name: str) -> ImageCatalog:
     return catalog.model_copy(update={"builds": builds})
 
 
-def upsert_image(catalog: ImageCatalog, name: str, file: str, status: str, template_id: str = "") -> ImageCatalog:
+def upsert_image(catalog: ImageCatalog, name: str, file: str, status: str, template_id: str = "",
+                 managed_ssh: ManagedSSH | None = None) -> ImageCatalog:
     """Insert or replace one usable-image row by name."""
     leaf = str(name).strip()
     disk = str(file).strip()
     if not leaf or not disk:
         raise ValueError("image name and file are required")
     images = [item for item in catalog.images if item.name != leaf]
-    images.append(UsableImage(name=leaf, file=disk, status=status, template_id=template_id))
+    images.append(UsableImage(name=leaf, file=disk, status=status, template_id=template_id, managed_ssh=managed_ssh))
     return catalog.model_copy(update={"images": images})
 
 

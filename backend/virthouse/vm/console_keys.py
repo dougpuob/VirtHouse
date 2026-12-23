@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from virthouse.config.images import ManagedSSH
 from virthouse.vm.models import RuntimeRecord
 from virthouse.vm.qmp import _execute, agent_lock
 
@@ -87,15 +88,22 @@ async def _enroll(socket: str, public: str, *, ubuntu: bool) -> str:
         await writer.wait_closed()
 
 
-def ubuntu_image(image: str) -> bool:
-    return image in {name.strip() for name in os.getenv('VIRTHOUSE_UBUNTU_SSH_IMAGES', '').split(',')}
+def ssh_platform(vm: RuntimeRecord) -> ManagedSSH | None:
+    """Use the booted image's policy, falling back to legacy host allowlists."""
+    if not vm.base_image:
+        return None
+    if vm.managed_ssh:
+        return vm.managed_ssh
+    if vm.base_image in {name.strip() for name in os.getenv('VIRTHOUSE_UBUNTU_SSH_IMAGES', '').split(',')}:
+        return 'ubuntu'
+    images = {name.strip() for name in os.getenv('VIRTHOUSE_WINDOWS_SSH_IMAGES', '').split(',')}
+    images.add(os.getenv('VIRTHOUSE_WINDOWS_SSH_IMAGE', ''))
+    return 'windows' if vm.base_image in images else None
 
 
 async def console_identity(vm: RuntimeRecord, user: str) -> Path | None:
-    images = {name.strip() for name in os.getenv('VIRTHOUSE_WINDOWS_SSH_IMAGES', '').split(',')}
-    images.add(os.getenv('VIRTHOUSE_WINDOWS_SSH_IMAGE', ''))
-    ubuntu = ubuntu_image(vm.base_image)
-    if user != 'virthouse' or not vm.base_image or (not ubuntu and vm.base_image not in images):
+    platform = ssh_platform(vm)
+    if user != 'virthouse' or not platform:
         return None
     if not vm.qga_socket or not vm.pid:
         raise RuntimeError('Guest agent unavailable')
@@ -112,6 +120,6 @@ async def console_identity(vm: RuntimeRecord, user: str) -> Path | None:
                     raise RuntimeError('Could not generate VM identity')
             public = key.with_suffix('.pub').read_text().strip()
             async with asyncio.timeout(30), agent_lock(vm.qga_socket):
-                host = await _enroll(vm.qga_socket, public, ubuntu=ubuntu)
+                host = await _enroll(vm.qga_socket, public, ubuntu=platform == 'ubuntu')
             hosts.write_text(f'guest-{vm.id} {host}\n')
     return key

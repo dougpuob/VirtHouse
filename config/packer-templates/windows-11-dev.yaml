@@ -2,6 +2,7 @@
 # Autounattend is on both floppy and CD so BIOS and UEFI can find it.
 
 id: windows-11-dev
+managed_ssh: windows
 title: Windows 10/11 (Dev Tools)
 iso_match: '(?i)(?:^|[^a-z0-9])(?:windows|win)[-_ ]?(?:10|11|server)'
 

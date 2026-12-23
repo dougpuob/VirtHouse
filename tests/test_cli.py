@@ -11,7 +11,7 @@ async def test_local_cli_handshake(tmp_path, monkeypatch):
     path = tmp_path / 'private/cli.sock'
     monkeypatch.setenv('VIRTHOUSE_CLI_SOCKET', str(path))
     monkeypatch.setenv('VIRTHOUSE_UBUNTU_SSH_IMAGES', 'ubuntu.qcow2')
-    vm = SimpleNamespace(id='one', pid=42, status='ready', ssh_port=22001, base_image='ubuntu.qcow2')
+    vm = SimpleNamespace(id='one', pid=42, status='ready', ssh_port=22001, base_image='ubuntu.qcow2', managed_ssh=None)
 
     async def identity(record, user):
         assert record is vm and user == 'virthouse'
@@ -30,6 +30,9 @@ async def test_local_cli_handshake(tmp_path, monkeypatch):
         await writer.wait_closed()
         with pytest.raises(RuntimeError):
             await cli.prepare({'one': vm}, {'id': 'one', 'pid': 123})
+        vm.base_image = 'windows-q35-4.qcow2'
+        vm.managed_ssh = 'windows'
+        assert (await cli.prepare({'one': vm}, {'id': 'one', 'pid': 42}))['windows']
     assert not path.exists()
 
 

@@ -40,10 +40,14 @@ def test_guest_ssh_policy(console):
     ('windows-server-2025-q35.qcow2', 'virthouse', True),
     ('windows-server-2025-q35.qcow2', 'guest', False),
     ('windows-server-2025.qcow2', 'virthouse', False),
+    ('windows-q35-4.qcow2', 'virthouse', True),
+    ('windows-q35-4.qcow2', 'guest', False),
+    ('windows-q35-5.qcow2', 'virthouse', False),
 ])
 def test_guest_ssh_terminal(console, monkeypatch, tmp_path, image, user, managed):
     client, vm = console
     vm.base_image = image
+    vm.managed_ssh = 'windows' if image == 'windows-q35-4.qcow2' else None
     from virthouse.vm import console_keys
     monkeypatch.setenv('VIRTHOUSE_UBUNTU_SSH_IMAGES', 'ubuntu.qcow2')
     monkeypatch.setenv('VIRTHOUSE_WINDOWS_SSH_IMAGE', 'demo.qcow2')

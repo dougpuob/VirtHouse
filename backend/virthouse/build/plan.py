@@ -12,6 +12,7 @@ from virthouse.build.hcl import render_hcl
 from virthouse.build.noprompt import noprompt_iso
 from virthouse.build.screen import safe_name
 from virthouse.build.build_passwords import bind_build_passwords
+from virthouse.config.images import ManagedSSH
 from virthouse.config.models import SystemConfig
 from virthouse.config.packer_templates import (
     PackerTemplate,
@@ -73,6 +74,7 @@ class PlannedBuild:
     iso: str
     checksum: str
     hcl: str
+    managed_ssh: ManagedSSH | None = None
     files: dict[str, str] = field(default_factory=dict)
     extra_qemuargs: list[list[str]] = field(default_factory=list)
     login: str = ""
@@ -246,6 +248,7 @@ def _render_plan(template: PackerTemplate, work: Path, leaf: str, iso_name: str,
     return PlannedBuild(
         name=leaf,
         template_id=template.id,
+        managed_ssh=template.managed_ssh,
         title=template.title,
         iso=iso_name,
         checksum=checksum,

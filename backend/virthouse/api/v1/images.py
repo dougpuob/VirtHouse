@@ -84,6 +84,16 @@ def publish_copy(source: Path, target: Path, name: str, catalog: ImageCatalog) -
             raise ImageError("Another image already uses this file.") from None
 
 
+def publish_build(source: Path, target: Path, name: str, catalog: ImageCatalog, build: str) -> ImageCatalog:
+    """Keep the settings captured when the build started, even after a template edit."""
+    publish_copy(source, target, name, catalog)
+    record = next((b for b in catalog.builds if b.name == build), None)
+    template_id = record.template_id if record else ""
+    managed_ssh = record.managed_ssh if record else None
+    catalog = upsert_image(catalog, name, target.name, "usable", template_id, managed_ssh)
+    return upsert_build(catalog, build, "done", template_id, managed_ssh)
+
+
 @router.post("/promote", response_model=ImageCatalog)
 async def promote_image(body: PromoteRequest, request: Request, config: ConfigDep) -> ImageCatalog:
     """Copy a finished Packer qcow2 from work into bases and record it as usable."""
@@ -109,11 +119,7 @@ async def promote_image(body: PromoteRequest, request: Request, config: ConfigDe
             if record.status in _ACTIVE and record.base_image == disk_name:
                 raise ImageError(f"base image {disk_name} is in use by a running VM.")
 
-    publish_copy(source, bases / disk_name, image_name, request.app.state.images)
-    catalog = request.app.state.images
-    template_id = next((b.template_id for b in catalog.builds if b.name == build), "")
-    catalog = upsert_image(catalog, image_name, disk_name, "usable", template_id)
-    catalog = upsert_build(catalog, build, "done", template_id)
+    catalog = publish_build(source, bases / disk_name, image_name, request.app.state.images, build)
     path = getattr(request.app.state, "images_path", None) or DEFAULT_IMAGES_PATH
     save_images(catalog, path)
     request.app.state.images = catalog

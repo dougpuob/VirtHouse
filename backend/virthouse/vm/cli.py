@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import stat
 
-from virthouse.vm.console_keys import console_identity, ubuntu_image
+from virthouse.vm.console_keys import console_identity, ssh_platform
 from virthouse.vm.errors import VmNotFound
 
 
@@ -20,7 +20,7 @@ async def prepare(manager, request: dict) -> dict:
         return {'error': 'Image not enabled for managed SSH', 'retry': False}
     if manager.get(vm.id) is not vm or (vm.pid, vm.ssh_port) != (pid, port):
         raise RuntimeError('VM changed during SSH setup')
-    return {'identity': str(key), 'port': port, 'windows': not ubuntu_image(vm.base_image)}
+    return {'identity': str(key), 'port': port, 'windows': ssh_platform(vm) == 'windows'}
 
 
 @asynccontextmanager
