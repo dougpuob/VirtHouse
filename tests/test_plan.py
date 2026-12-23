@@ -11,7 +11,7 @@ from virthouse.build.errors import BuildError
 from virthouse.build.plan import iso_checksum, list_isos, plan_from_iso, unique_name
 from virthouse.config.loader import load_config
 from virthouse.config.packer_templates import get_template, match_template
-from virthouse.main import create_app
+from admin_app import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

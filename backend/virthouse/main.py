@@ -9,17 +9,22 @@ from pathlib import Path
 from typing import AsyncIterator
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from virthouse import __version__
-from virthouse.api.v1 import api_v1_router
+from virthouse.api import access, devices, peers, remote
+from virthouse.host.devices import Devices
+from virthouse.api.v1 import api_v1_router, health
 from virthouse.config import load_config
 from virthouse.config.images import ImageCatalog, load_images
 from virthouse.config.models import SystemConfig
 from virthouse.history.store import HistoryStore
 from virthouse.host.display import HostDisplay
+from virthouse.vm.cli import cli_socket
 from virthouse.api.v1.images import ImageError
 from virthouse.build.errors import BuildError, BuildNotFound
 from virthouse.build.runner import BuildRunner
@@ -82,10 +87,22 @@ def create_app(
             cfg.qemu.binary,
             cfg.paths.overlays,
         )
-        yield
+        app.state.access = access.Access(store.path.with_name("access.db"))
+        app.state.peers = peers.Peers(app.state.access, store)
+        app.state.devices = Devices(app.state.access, store)
+        app.state.vms.devices = app.state.devices
+        app.state.jobs = remote.Jobs(app.state.vms)
+        try:
+            async with cli_socket(app.state.vms, app.state.access.local_key):
+                yield
+        finally:
+            await app.state.peers.close()
+            await app.state.jobs.close()
+            app.state.devices.close()
         shutdown = getattr(app.state.vms, "shutdown", None)
         if shutdown is not None:
             await shutdown()
+        app.state.access.db.close()
         await app.state.builds.shutdown()
         app.state.display.close()
         store.close()
@@ -96,7 +113,12 @@ def create_app(
         version=__version__,
         lifespan=lifespan,
     )
-    app.include_router(api_v1_router)
+    app.include_router(health.router, prefix="/api/v1")
+    app.include_router(access.router)
+    app.include_router(remote.router)
+    app.include_router(peers.router)
+    app.include_router(devices.router)
+    app.include_router(api_v1_router, dependencies=[Depends(access.require_admin)])
 
     index = _FRONTEND / "index.html"
 
@@ -108,6 +130,13 @@ def create_app(
 
     if _FRONTEND.is_dir():
         app.mount("/ui", StaticFiles(directory=_FRONTEND, html=True), name="ui")
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        # Validation errors can otherwise echo submitted credentials.
+        if request.url.path.startswith("/api/v1/auth/"):
+            return JSONResponse(status_code=422, content={"detail": "Invalid account request."})
+        return await request_validation_exception_handler(request, exc)
 
     @app.exception_handler(VmNotFound)
     async def vm_not_found(_request: Request, exc: VmNotFound) -> JSONResponse:

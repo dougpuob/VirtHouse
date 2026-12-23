@@ -22,7 +22,7 @@ from virthouse.build.screen import (
     step_label,
 )
 from virthouse.config.loader import load_config
-from virthouse.main import create_app
+from admin_app import create_app
 from virthouse.vm.errors import VmNotFound
 from virthouse.vm.models import RuntimeRecord
 

@@ -83,6 +83,7 @@ _ACTIVE = {"pending", "starting", "booting", "ready"}
 class VmManager:
     def __init__(self, config: SystemConfig, history: HistoryStore | None = None, *,
                  catalog: Callable[[], ImageCatalog] | None = None) -> None:
+        self.devices = None
         self._catalog = catalog
         self._config = config
         self._history = history
@@ -192,13 +193,18 @@ class VmManager:
             error=record.error,
         )
 
-    async def start(self, spec: VmSpec) -> RuntimeRecord:
+    async def start(self, spec: VmSpec, *, reservation: tuple[str, str] | None = None) -> RuntimeRecord:
+        device_args = ()
         try:
             self._reject_unsupported(spec)
             async with self._lock:
                 self._ensure_capacity(spec)
                 base = self._resolve_base(spec.base_image)
                 record = self._new_record(spec)
+                if reservation:
+                    device = self.devices.claim(*reservation, record.id)
+                    record.device_id = device.id
+                    device_args = device.args
                 self._records[record.id] = record
                 self._specs[record.id] = spec
         except VmError as exc:
@@ -212,7 +218,10 @@ class VmManager:
             )
             raise
         try:
-            await self._boot(record, spec, base, action="vm.start")
+            await self._boot(record, spec, base, action="vm.start", device_args=device_args)
+        except asyncio.CancelledError:
+            await self._discard(record)
+            raise
         except Exception as exc:
             logger.exception("start vm %s failed", record.id)
             await self._discard(record)
@@ -241,6 +250,8 @@ class VmManager:
 
     async def reset(self, vm_id: str) -> RuntimeRecord:
         record = self.get(vm_id)
+        if record.device_id:
+            raise VmError("End the device job and reserve again to restart.")
         spec = self._specs[vm_id]
         base = self._resolve_base(spec.base_image)
         logger.info("reset vm %s", vm_id)
@@ -263,7 +274,8 @@ class VmManager:
         for vm_id in list(self._records):
             await self.delete(vm_id)
 
-    async def _boot(self, record: RuntimeRecord, spec: VmSpec, base: Path, *, action: str) -> None:
+    async def _boot(self, record: RuntimeRecord, spec: VmSpec, base: Path, *, action: str,
+                    device_args: tuple[str, ...] = ()) -> None:
         record.status = "starting"
         generation = self._next_generation(record.id)
         logger.info("%s vm %s name=%s base=%s", action, record.id, spec.name, spec.base_image)
@@ -282,7 +294,7 @@ class VmManager:
                 process_mod.qemu_argv(
                     self._config.qemu.binary,
                     record,
-                    firmware + spec.extra_qemu_args,
+                    firmware + spec.extra_qemu_args + list(device_args),
                     kvm=kvm,
                     sata=sata,
                 ),
@@ -348,6 +360,8 @@ class VmManager:
         )
 
     def _reject_unsupported(self, spec: VmSpec) -> None:
+        if any("vfio-pci" in arg or "usb-host" in arg for arg in spec.extra_qemu_args):
+            raise VmError("Reserve a device instead of passing raw host device arguments.")
         if spec.passthrough:
             raise VmError("passthrough is not implemented")
         if spec.ready_check != "basic":
@@ -406,6 +420,8 @@ class VmManager:
             while True:
                 proc = self._procs.get(record.id)
                 if proc is None or proc.poll() is not None:
+                    if record.device_id and proc is not None:
+                        self.devices.release_vm(record.id)
                     record.status = "failed"
                     record.pid = None
                     code = None if proc is None else proc.returncode
@@ -514,7 +530,7 @@ class VmManager:
             pass
 
     async def _stop_process(self, record: RuntimeRecord) -> None:
-        proc = self._procs.pop(record.id, None)
+        proc = self._procs.get(record.id)
         if proc is not None and proc.poll() is None:
             proc.send_signal(signal.SIGTERM)
             try:
@@ -522,6 +538,9 @@ class VmManager:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 await asyncio.to_thread(proc.wait)
+        self._procs.pop(record.id, None)
+        if record.device_id:
+            self.devices.release_vm(record.id)
         record.pid = None
 
     def _delete_files(self, record: RuntimeRecord) -> None:

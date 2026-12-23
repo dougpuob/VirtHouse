@@ -16,7 +16,7 @@ from virthouse.config.packer_templates import (
     list_templates,
     load_template_file,
 )
-from virthouse.main import create_app
+from admin_app import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

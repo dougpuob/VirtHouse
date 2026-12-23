@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from virthouse.config.loader import load_config
 from virthouse.config.models import SystemConfig
-from virthouse.main import create_app
+from admin_app import create_app
 from virthouse.vm.errors import VmError
 from virthouse.vm.models import RuntimeRecord, VmSpec
 from virthouse.vm.network import assign_subnet, next_ordinal

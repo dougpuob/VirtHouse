@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from virthouse.config.loader import DEFAULT_CONFIG_PATH, load_config
 from virthouse.config.models import SystemConfig
-from virthouse.main import create_app
+from admin_app import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SYSTEM_YAML = REPO_ROOT / "config" / "system.yaml"

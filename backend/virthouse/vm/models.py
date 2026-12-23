@@ -28,6 +28,7 @@ class RuntimeRecord(BaseModel):
     base_image: str
     cpus: int
     memory_mb: int
+    device_id: str | None = None
     pid: int | None = None
     overlay: str | None = None
     qmp_socket: str | None = None

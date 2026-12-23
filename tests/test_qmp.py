@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from virthouse.config.loader import load_config
-from virthouse.main import create_app
+from admin_app import create_app
 from virthouse.vm.qmp import assemble_snapshot, guest_agent_up, parse_console_line
 
 

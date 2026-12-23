@@ -9,7 +9,7 @@ from virthouse.api.v1 import library
 from virthouse.config.images import ImageCatalog, load_images, upsert_build
 from virthouse.config.loader import load_config
 from virthouse.config.packer_templates import packer_templates_dir
-from virthouse.main import create_app
+from admin_app import create_app
 
 AUTH = {"X-VirtHouse-Key": "fixture-key"}
 

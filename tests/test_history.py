@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from virthouse.config.loader import load_config
 from virthouse.history.store import HistoryStore
-from virthouse.main import create_app
+from admin_app import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

@@ -11,7 +11,7 @@ from virthouse.config.loader import load_config
 from virthouse.host.capture import active_connectors
 from virthouse.host.display import read_frames
 from virthouse.host.input import keysym_for, normalize_input
-from virthouse.main import create_app
+from admin_app import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

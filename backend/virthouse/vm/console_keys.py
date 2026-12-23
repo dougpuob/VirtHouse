@@ -87,10 +87,14 @@ async def _enroll(socket: str, public: str, *, ubuntu: bool) -> str:
         await writer.wait_closed()
 
 
+def ubuntu_image(image: str) -> bool:
+    return image in {name.strip() for name in os.getenv('VIRTHOUSE_UBUNTU_SSH_IMAGES', '').split(',')}
+
+
 async def console_identity(vm: RuntimeRecord, user: str) -> Path | None:
     images = {name.strip() for name in os.getenv('VIRTHOUSE_WINDOWS_SSH_IMAGES', '').split(',')}
     images.add(os.getenv('VIRTHOUSE_WINDOWS_SSH_IMAGE', ''))
-    ubuntu = vm.base_image in {name.strip() for name in os.getenv('VIRTHOUSE_UBUNTU_SSH_IMAGES', '').split(',')}
+    ubuntu = ubuntu_image(vm.base_image)
     if user != 'virthouse' or not vm.base_image or (not ubuntu and vm.base_image not in images):
         return None
     if not vm.qga_socket or not vm.pid:
