@@ -25,7 +25,8 @@ password: __VH_WINDOWS_SETUP__
 timeout: 2h
 shutdown_command: shutdown /s /t 10 /f /d p:4:1 /c Packer_Shutdown
 shutdown_timeout: 10m
-provisioners: []
+# Share the Dev provisioners; this file overrides the image and unattended settings.
+include: windows-11-dev.yaml
 
 floppy_files:
   Autounattend.xml: &unattend |

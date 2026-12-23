@@ -61,7 +61,9 @@ def create_app(
         else:
             app.state.images = load_images()
         app.state.history = store
-        app.state.vms = manager if manager is not None else VmManager(cfg, history=store)
+        app.state.vms = manager if manager is not None else VmManager(
+            cfg, history=store, catalog=lambda: app.state.images
+        )
         app.state.builds = builds if builds is not None else BuildRunner()
         app.state.display = display if display is not None else HostDisplay()
         try:

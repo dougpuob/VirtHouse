@@ -1,93 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, ConfigProvider, Layout, Menu, Typography, notification, theme } from "antd";
-import {
-  BuildOutlined,
-  DashboardOutlined,
-  DatabaseOutlined,
-  DesktopOutlined,
-  HistoryOutlined,
-  SettingOutlined,
-} from "@ant-design/icons";
+import { Alert, Button, ConfigProvider, Layout, Menu, Splitter, Typography, notification, theme } from "antd";
+import { SettingOutlined } from "@ant-design/icons";
+import { Media, Templates } from "./Library.jsx";
 import Machines from "./Machines.jsx";
+import PackRun from "./PackRun.jsx";
 import Builder from "./Builder.jsx";
 import Resource from "./Resource.jsx";
 import HistoryPage from "./History.jsx";
 import { DashboardView, SettingsView } from "./Home.jsx";
 
-const { Header, Sider, Content } = Layout;
+const { Header, Content } = Layout;
 const { Text } = Typography;
 
-const SIDER_THEME = {
+const menuTheme = {
   components: {
-    Layout: { lightSiderBg: "#d5dbe3" },
     Menu: {
-      itemBg: "#d5dbe3",
-      subMenuItemBg: "#eef1f5",
-      itemHoverBg: "#c5ced8",
-      itemActiveBg: "#b4c0cc",
-      itemSelectedBg: "#8f5310",
-      itemSelectedColor: "#ffffff",
+      darkItemBg: "#121e33",
+      darkItemSelectedBg: "#5149dd",
+      darkGroupTitleColor: "#93a5c4",
+      darkItemColor: "#d3dcee",
+      itemHeight: 36,
     },
   },
 };
 
-const SIDER_MENU_CSS = [
-  ".sider-menu.ant-menu-light .ant-menu-submenu-selected > .ant-menu-submenu-title {",
-  "  color: rgba(0, 0, 0, 0.88) !important;",
-  "}",
-  ".vh-nav-row {",
-  "  display: inline-flex;",
-  "  align-items: center;",
-  "  justify-content: space-between;",
-  "  width: 100%;",
-  "  gap: 8px;",
-  "}",
-  ".vh-nav-pill {",
-  "  display: inline-flex;",
-  "  align-items: center;",
-  "  gap: 5px;",
-  "  font-size: 11px;",
-  "  line-height: 18px;",
-  "  padding: 0 7px;",
-  "  border-radius: 999px;",
-  "  font-variant-numeric: tabular-nums;",
-  "  font-weight: 500;",
-  "}",
-  ".vh-nav-pill-installing {",
-  "  background: rgba(224, 138, 30, 0.16);",
-  "  color: #9a5708;",
-  "}",
-  ".vh-nav-pill-failure {",
-  "  background: rgba(192, 57, 43, 0.13);",
-  "  color: #b52b1d;",
-  "}",
-  ".vh-nav-pill-ready {",
-  "  background: rgba(0, 0, 0, 0.07);",
-  "  color: rgba(0, 0, 0, 0.65);",
-  "}",
-  ".vh-nav-dot {",
-  "  width: 6px;",
-  "  height: 6px;",
-  "  border-radius: 50%;",
-  "  background: #e08a1e;",
-  "  display: inline-block;",
-  "}",
-  ".sider-menu .ant-menu-item-selected .vh-nav-pill {",
-  "  background: rgba(255, 255, 255, 0.22);",
-  "  color: #ffffff;",
-  "}",
-  ".sider-menu .ant-menu-item-selected .vh-nav-dot {",
-  "  background: #ffd591;",
-  "}",
-].join("\n");
-
-const SPEC = {
-  name: "ubuntu2404",
-  base_image: "ubuntu2404-q35.qcow2",
-  cpus: 10,
-  memory_mb: 8192,
-  extra_qemu_args: ["-cpu", "host"],
-};
+function menuWidth() {
+  try {
+    return Number(localStorage.getItem("virthouse.menuWidth")) || 248;
+  } catch {
+    return 248;
+  }
+}
 
 const EMPTY = {
   vms: [],
@@ -96,28 +39,32 @@ const EMPTY = {
   catalog: { builds: [], images: [] },
   shelf: { isos: [], devices: [] },
   packs: [],
+  tasksLoaded: false,
   qmp: null,
   currentErrors: 0,
 };
 
 const MODE_TO_HASH = {
-  "machines": "#machines",
-  "dashboard": "#dashboard",
+  templates: "#templates",
+  machines: "#machines",
+  dashboard: "#dashboard",
   "builder-installing": "#builder/installing",
   "builder-failure": "#builder/failure",
   "builder-ready": "#builder/ready",
-  "resource": "#resource",
-  "iso": "#resource/iso",
-  "passthrough": "#resource/passthrough",
-  "history": "#history",
-  "settings": "#settings",
+  resource: "#resource",
+  iso: "#resource/iso",
+  passthrough: "#resource/passthrough",
+  history: "#history",
+  settings: "#settings",
 };
 
 function parseHash(rawHash) {
   const clean = (rawHash || "").replace(/^#/, "").trim().toLowerCase();
+  if (/^builder\/tasks\/[a-z0-9_-]+$/.test(clean)) return clean;
   if (clean === "builder/installing" || clean === "builder") return "builder-installing";
   if (clean === "builder/failure") return "builder-failure";
   if (clean === "builder/ready") return "builder-ready";
+  if (clean === "templates") return "templates";
   if (clean === "dashboard") return "dashboard";
   if (clean === "resource") return "resource";
   if (clean === "resource/iso" || clean === "iso") return "iso";
@@ -134,13 +81,6 @@ function normalizeMode(next) {
   return next;
 }
 
-function groupForMode(next) {
-  if (next === "builder-installing" || next === "builder-failure" || next === "builder-ready") return "builder-group";
-  if (next === "iso" || next === "passthrough" || next === "resource") return "resource-group";
-  if (next === "machines") return "machines-group";
-  return null;
-}
-
 function builderSectionOf(mode) {
   if (mode === "builder-failure") return "failure";
   if (mode === "builder-ready") return "ready";
@@ -151,49 +91,47 @@ function isBuilderMode(mode) {
   return mode === "builder-installing" || mode === "builder-failure" || mode === "builder-ready";
 }
 
-export default function App() {
-  const initialMode = parseHash(window.location.hash) || "machines";
-  const initialGroup = groupForMode(initialMode);
+function libraryLabel(name, count) {
+  return <span>{name} <span style={{ opacity: 0.6 }}>({count})</span></span>;
+}
 
+export default function App() {
+  const initialMode = parseHash(window.location.hash) || "dashboard";
   const [data, setData] = useState(EMPTY);
   const [error, setError] = useState("");
   const [mode, setMode] = useState(initialMode);
   const [selectedId, setSelectedId] = useState(null);
-  const [openKeys, setOpenKeys] = useState(() => {
-    const keys = ["machines-group"];
-    if (initialGroup && !keys.includes(initialGroup)) keys.push(initialGroup);
-    return keys;
-  });
   const [busy, setBusy] = useState("");
-  const [summary, setSummary] = useState("");
   const [menuTick, setMenuTick] = useState(0);
   const [seed, setSeed] = useState(null);
-  const picked = useRef(false);
+
   const prevPackStatus = useRef(new Map());
+  const templateDirty = useRef(false);
+  const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const [notifyApi, notifyContext] = notification.useNotification();
 
   function openPage(rawNext) {
     const next = normalizeMode(rawNext);
+    if (next !== "templates" && templateDirty.current && !confirm("Discard unsaved template changes?")) return;
     setMode(next);
-    const group = groupForMode(next);
-    if (group) {
-      setOpenKeys((keys) => (keys.includes(group) ? keys : [...keys, group]));
-    }
-    const targetHash = MODE_TO_HASH[next];
+    const targetHash = next.startsWith("builder/tasks/") ? "#"+next : MODE_TO_HASH[next];
     if (targetHash && window.location.hash !== targetHash) {
-      window.history.replaceState(null, "", targetHash);
+      if (next.startsWith("builder/tasks/") || mode.startsWith("builder/tasks/")) {
+        window.history.pushState(null, "", targetHash);
+      } else window.history.replaceState(null, "", targetHash);
     }
   }
 
   useEffect(() => {
     function onHashChange() {
       const parsed = parseHash(window.location.hash);
+      if (parsed !== "templates" && templateDirty.current && !confirm("Discard unsaved template changes?")) {
+        window.history.replaceState(null, "", "#templates");
+        return;
+      }
+      if (!parsed && !window.location.hash) return setMode("dashboard");
       if (!parsed) return;
       setMode(parsed);
-      const group = groupForMode(parsed);
-      if (group) {
-        setOpenKeys((keys) => (keys.includes(group) ? keys : [...keys, group]));
-      }
     }
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -203,14 +141,15 @@ export default function App() {
     let stop = false;
     async function refresh() {
       try {
-        const [vmResponse, configResponse, hostResponse, imageResponse, shelfResponse, isoResponse] = await Promise.all([
-          fetch("/api/v1/vms"),
-          fetch("/api/v1/config"),
-          fetch("/api/v1/resources"),
-          fetch("/api/v1/images"),
-          fetch("/ui/resource.json"),
-          fetch("/api/v1/isos"),
-        ]);
+        const [vmResponse, configResponse, hostResponse, imageResponse, shelfResponse, isoResponse] =
+          await Promise.all([
+            fetch("/api/v1/vms"),
+            fetch("/api/v1/config"),
+            fetch("/api/v1/resources"),
+            fetch("/api/v1/images"),
+            fetch("/ui/resource.json"),
+            fetch("/api/v1/isos"),
+          ]);
         if (!vmResponse.ok) {
           if (!stop) setError("Cannot reach the VM API");
           return;
@@ -220,18 +159,10 @@ export default function App() {
         const host = hostResponse.ok ? await hostResponse.json() : null;
         let catalog = { builds: [], images: [] };
         if (imageResponse.ok) catalog = await imageResponse.json();
-        else {
-          const fallback = await fetch("/ui/images.json");
-          if (fallback.ok) catalog = await fallback.json();
-        }
         const shelfFile = shelfResponse.ok ? await shelfResponse.json() : { isos: [], devices: [] };
-        let isos = Array.isArray(shelfFile.isos) ? shelfFile.isos : [];
-        if (isoResponse.ok) {
-          const live = await isoResponse.json();
-          if (Array.isArray(live)) isos = live;
-        }
+        const isos = isoResponse.ok ? await isoResponse.json() : [];
         const shelf = { isos, devices: Array.isArray(shelfFile.devices) ? shelfFile.devices : [] };
-        let packs = [];
+        let packs = null;
         try {
           const packResponse = await fetch("/api/v1/builds");
           if (packResponse.ok) {
@@ -239,7 +170,7 @@ export default function App() {
             if (Array.isArray(body)) packs = body;
           }
         } catch (_err) {
-          packs = [];
+          packs = null;
         }
         let currentErrors = 0;
         try {
@@ -262,14 +193,12 @@ export default function App() {
           }
         }
         if (stop) return;
-        setError("");
-        setData({ vms, config, host, catalog, shelf, packs, qmp, currentErrors });
+        setError(!packs ? "Cannot refresh build tasks. Last known status shown." : !imageResponse.ok || !isoResponse.ok ? "Host library unavailable" : "");
+        setData(previous => ({ vms, config, host, catalog, shelf, packs: packs ?? previous.packs,
+          tasksLoaded: packs !== null || previous.tasksLoaded, qmp, currentErrors }));
         setSelectedId((id) => {
           if (id && vms.some((vm) => vm.id === id)) return id;
-          if (id) return null;
-          if (picked.current) return null;
-          const running = vms.find((vm) => ["pending", "starting", "booting", "ready"].includes(vm.status));
-          return running ? running.id : null;
+          return null;
         });
       } catch (_err) {
         if (!stop) setError("Cannot reach the VM API");
@@ -289,6 +218,11 @@ export default function App() {
     for (const pack of data.packs) {
       const oldStatus = prev.get(pack.id);
       if (oldStatus === "running" && pack.status === "done") {
+        if (!data.catalog.images.some((img) => img.name === pack.name && img.status === "usable")) {
+          notifyApi.warning({ message: "Build finished. Check VM Images for the output." });
+          prev.set(pack.id, pack.status);
+          continue;
+        }
         notifyApi.success({
           key: "build-done-" + pack.id,
           message: pack.name + " is ready",
@@ -303,7 +237,7 @@ export default function App() {
                 openPage("builder-ready");
               }}
             >
-              View in Ready
+              View VM Images
             </Button>
           ),
         });
@@ -313,8 +247,8 @@ export default function App() {
           key: "build-fail-" + pack.id,
           message: pack.name + (isCancelled ? " was cancelled" : " failed"),
           description: isCancelled
-            ? "Moved to Failure so you can inspect or retry it."
-            : (pack.error || "Moved to Failure so you can inspect screenshots and logs."),
+            ? "Open Failed & cancelled so you can inspect or retry it."
+            : pack.error || "Open Failed & cancelled so you can inspect screenshots and logs.",
           duration: 10,
           btn: (
             <Button
@@ -324,7 +258,7 @@ export default function App() {
                 openPage("builder-failure");
               }}
             >
-              Inspect in Failure
+              Inspect failure
             </Button>
           ),
         });
@@ -334,12 +268,24 @@ export default function App() {
   }, [data.packs, notifyApi]);
 
   const vm = data.vms.find((item) => item.id === selectedId) || null;
-  const running = data.vms.filter((item) => ["pending", "starting", "booting", "ready"].includes(item.status));
-
-  const runningCount = useMemo(
-    () => data.packs.filter((pack) => pack.status === "running").length,
-    [data.packs],
+  const running = data.vms.filter((item) =>
+    ["pending", "starting", "booting", "ready"].includes(item.status),
   );
+
+  const taskPage = mode.startsWith("builder/tasks/");
+  const task = taskPage && data.packs.find(pack => mode === "builder/tasks/" + pack.id);
+  useEffect(() => {
+    if (task) document.querySelector(".ant-menu-item-selected .forge-task")?.scrollIntoView({block:"nearest"});
+  }, [task?.id]);
+  function openTask(run) {
+    openPage("builder/tasks/" + run.id);
+  }
+  function taskStarted(run) {
+    setData(prev => ({...prev, packs:[run,...prev.packs.filter(p=>p.id!==run.id)]}));
+    setMenuTick(tick=>tick+1);
+    openTask(run);
+  }
+
   const failedCount = useMemo(() => {
     const liveFailed = data.packs.filter((pack) => pack.status === "failed" || pack.status === "cancelled");
     const liveNames = new Set(data.packs.map((pack) => pack.name));
@@ -349,126 +295,63 @@ export default function App() {
     return liveFailed.length + histFailed.length;
   }, [data.packs, data.catalog.builds]);
   const readyCount = useMemo(
-    () => (Array.isArray(data.catalog.images) ? data.catalog.images : []).filter((img) => img.status === "usable").length,
+    () =>
+      (Array.isArray(data.catalog.images) ? data.catalog.images : []).filter((img) => img.status === "usable")
+        .length,
     [data.catalog.images],
   );
 
-  function handleBuilderTitleClick() {
-    const isOpen = openKeys.includes("builder-group");
-    if (!isOpen && !isBuilderMode(mode)) {
-      const target = runningCount > 0 ? "builder-installing" : readyCount > 0 ? "builder-ready" : "builder-installing";
-      openPage(target);
-    }
-  }
-
-  const items = useMemo(() => [
-    { key: "dashboard", icon: <DashboardOutlined />, label: "Dashboard" },
+  const items = [
+    { key: "dashboard", label: "Overview" },
     {
-      key: "machines-group",
-      icon: <DesktopOutlined />,
-      label: "Machines",
+      type: "group",
+      label: "COMPUTE",
       children: [
-        { key: "host", label: (data.host && data.host.hostname) || "This host" },
-        ...data.vms.map((item) => ({ key: "vm:" + item.id, label: item.name + " · " + item.status })),
-        ...(data.vms.length ? [] : [{ key: "no-machines", label: "No machines", disabled: true }]),
+        { key: "host", label: "Host workspace" },
+        ...data.vms.map((v) => ({ key: "vm:" + v.id, label: v.name + " · " + v.status })),
       ],
     },
     {
-      key: "builder-group",
-      icon: <BuildOutlined />,
-      onTitleClick: handleBuilderTitleClick,
-      label: (
-        <span className="vh-nav-row">
-          <span>Builder</span>
-          {runningCount > 0 ? (
-            <span className="vh-nav-pill vh-nav-pill-installing">
-              <span className="vh-nav-dot" />
-              {runningCount}
-            </span>
-          ) : null}
-        </span>
-      ),
+      type: "group",
+      label: "LIBRARY",
       children: [
-        {
-          key: "builder-installing",
-          label: (
-            <span className="vh-nav-row">
-              <span>Installing</span>
-              {runningCount > 0 ? (
-                <span className="vh-nav-pill vh-nav-pill-installing">
-                  <span className="vh-nav-dot" />
-                  {runningCount}
-                </span>
-              ) : null}
-            </span>
-          ),
-        },
-        {
-          key: "builder-failure",
-          label: (
-            <span className="vh-nav-row">
-              <span>Failure</span>
-              {failedCount > 0 ? (
-                <span className="vh-nav-pill vh-nav-pill-failure">{failedCount}</span>
-              ) : null}
-            </span>
-          ),
-        },
-        {
-          key: "builder-ready",
-          label: (
-            <span className="vh-nav-row">
-              <span>Ready</span>
-              {readyCount > 0 ? (
-                <span className="vh-nav-pill vh-nav-pill-ready">{readyCount}</span>
-              ) : null}
-            </span>
-          ),
-        },
+        { key: "iso", label: libraryLabel("ISO Files", data.shelf.isos.length) },
+        { key: "builder-ready", label: libraryLabel("VM Images", readyCount) },
+        { key: "templates", label: "Packer Templates" },
       ],
     },
     {
-      key: "resource-group",
-      icon: <DatabaseOutlined />,
-      label: "Resource",
+      type: "group",
+      label: "VMFORGE",
       children: [
-        { key: "resource", label: "Overview" },
-        { key: "iso", label: "ISO image (" + data.shelf.isos.length + ")" },
-        { key: "passthrough", label: "Pass-through device (" + data.shelf.devices.length + ")" },
+        { key: "builder-installing", label: "Workbench" },
+        ...data.packs.map(run=>{
+          const [color,label]={
+            running:["#65e1c6","Running"], done:["#94d6ff","Done"],
+            cancelled:["#c5ced8","Cancelled"], failed:["#ffa596","Failed"]
+          }[run.status] || ["#c5ced8",run.status];
+          return { key:"builder/tasks/"+run.id, title:run.name+" · "+label+" · "+run.id,
+            label:<span className="forge-task">
+              <span style={{overflow:"hidden",textOverflow:"ellipsis"}}>{run.name}</span>
+              <span style={{fontSize:11,color}}>● {label}</span>
+            </span> };
+        }),
+        ...(failedCount > 0 ? [{ key: "builder-failure", label: "Failed & cancelled · " + failedCount }] : []),
       ],
     },
     {
-      key: "history",
-      icon: <HistoryOutlined />,
-      label: (
-        <span className="vh-nav-row">
-          <span>History</span>
-          {data.currentErrors ? <span style={{ color: "#c0392b" }}>{data.currentErrors}</span> : null}
-        </span>
-      ),
+      type: "group",
+      label: "SYSTEM",
+      children: [
+        { key: "history", label: "History" + (data.currentErrors ? " · " + data.currentErrors : "") },
+        { key: "settings", label: "Settings", icon: <SettingOutlined /> },
+      ],
     },
-  ], [data, runningCount, failedCount, readyCount, mode, openKeys]);
-
+  ];
   const selectedKeys = mode === "machines" ? [selectedId ? "vm:" + selectedId : "host"] : [mode];
-
-  async function start() {
-    setBusy("start");
-    setSummary("Starting Ubuntu 24.04…");
-    const response = await fetch("/api/v1/vms", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(SPEC),
-    });
-    setBusy("");
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      setSummary(body.detail || "Start failed");
-      return;
-    }
-    const created = await response.json();
-    setSelectedId(created.id);
-    openPage("machines");
-    setSummary("");
+  function install(draft) {
+    setSeed(draft);
+    openPage("builder-installing");
   }
 
   async function launchVmFromImage(spec) {
@@ -482,138 +365,189 @@ export default function App() {
       return typeof body.detail === "string" ? body.detail : "Could not start VM.";
     }
     const created = await response.json();
-    picked.current = true;
+
     setSelectedId(created.id);
     setMenuTick((v) => v + 1);
     openPage("machines");
     return "";
   }
 
-  async function stop() {
-    if (!vm) return;
-    setBusy("stop");
-    await fetch("/api/v1/vms/" + encodeURIComponent(vm.id), { method: "DELETE" });
-    setBusy("");
-    setSelectedId(null);
-  }
-
-  async function reset() {
-    if (!vm) return;
-    setBusy("reset");
-    const response = await fetch("/api/v1/vms/" + encodeURIComponent(vm.id) + "/reset", { method: "POST" });
-    setBusy("");
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      setSummary(body.detail || "Reset failed");
+  async function changeMachine(action) {
+    if (!vm || busy) return;
+    setBusy(action);
+    try {
+      const reset = action === "reset";
+      const result = await fetch("/api/v1/vms/" + encodeURIComponent(vm.id) + (reset ? "/reset" : ""), {
+        method: reset ? "POST" : "DELETE",
+      });
+      if (!result.ok) {
+        const body = await result.json().catch(() => ({}));
+        throw Error(typeof body.detail === "string" ? body.detail : "Request failed");
+      }
+      if (!reset) setSelectedId((id) => (id === vm.id ? null : id));
+      setMenuTick((v) => v + 1);
+    } catch (e) {
+      notifyApi.error({ message: vm.name, description: e.message });
+    } finally {
+      setBusy("");
     }
   }
 
   const meta = data.host ? data.host.cpu_count + " CPUs · " + data.host.memory_available_mb + " MB free" : "";
-  const pageSummary = mode === "machines"
-    ? (vm ? (vm.guest_ip || "") : running.length + " running")
-    : summary;
-
   return (
-    <ConfigProvider theme={{ algorithm: theme.compactAlgorithm, token: { colorPrimary: "#e08a1e", borderRadius: 6 } }}>
+    <ConfigProvider
+      theme={{ algorithm: theme.compactAlgorithm, token: { colorPrimary: "#5149dd", borderRadius: 7 } }}
+    >
       {notifyContext}
-      <Layout style={{ height: "100vh" }}>
-        <Header style={{ display: "flex", alignItems: "center", gap: 16, padding: "0 20px" }}>
-          <Text style={{ color: "#fff", fontSize: 18, fontWeight: 600, margin: 0 }}>
-            <span style={{ color: "#e08a1e" }}>Virt</span>House
+      <Layout className={mode === "templates" ? "template-layout" : ""} style={{ height: "100dvh" }}>
+        <Header
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 22,
+            padding: "0 18px",
+            height: 46,
+            background: "#121e33",
+          }}
+        >
+          {mode === "templates" && <button className="template-menu" aria-expanded={showTemplateMenu}
+            onClick={() => setShowTemplateMenu(v => !v)}>Menu</button>}
+          <Text strong style={{ color: "white", fontSize: 18 }}>
+            VirtHouse
           </Text>
-          <Text style={{ color: "rgba(255,255,255,.65)" }}>{meta}</Text>
+          <Text style={{ color: "#abefdb" }}>{data.host?.hostname || location.hostname}</Text>
+          <Text style={{ color: "#cfdaed" }}>{meta}</Text>
         </Header>
-        <Layout style={{ flex: 1, minHeight: 0 }}>
-          <ConfigProvider theme={SIDER_THEME}>
-            <Sider width={248} theme="light" style={{ borderRight: "1px solid #c5ced6" }}>
-              <style>{SIDER_MENU_CSS}</style>
-              <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
-                <Menu
-                  className="sider-menu"
-                  mode="inline"
-                  style={{ flex: 1, overflow: "auto", borderInlineEnd: 0 }}
-                  items={items}
-                  selectedKeys={selectedKeys}
-                  openKeys={openKeys}
-                  onOpenChange={setOpenKeys}
-                  onClick={({ key }) => {
-                    if (key === "host") {
-                      picked.current = true;
-                      setSelectedId(null);
-                      openPage("machines");
-                      return;
-                    }
-                    if (key.startsWith("vm:")) {
-                      picked.current = true;
-                      setSelectedId(key.slice(3));
-                      openPage("machines");
-                      return;
-                    }
-                    openPage(key);
+        <Splitter
+          className={showTemplateMenu ? "show-menu" : ""}
+          style={{ flex: 1, minHeight: 0 }}
+          onResizeEnd={(sizes) => {
+            try {
+              localStorage.setItem("virthouse.menuWidth", String(Math.round(sizes[0])));
+            } catch {}
+          }}
+        >
+          <Splitter.Panel defaultSize={menuWidth()} min={154} max="48%" collapsible>
+            <ConfigProvider theme={menuTheme}>
+              <Menu
+                theme="dark"
+                mode="inline"
+                inlineIndent={16}
+                style={{ height: "100%", overflow: "auto" }}
+                items={items}
+                selectedKeys={selectedKeys}
+                onClick={({ key }) => {
+                  setShowTemplateMenu(false);
+                  if (key === "host" || key.startsWith("vm:")) {
+                    setSelectedId(key === "host" ? null : key.slice(3));
+                    openPage("machines");
+                  } else openPage(key);
+                }}
+              />
+            </ConfigProvider>
+          </Splitter.Panel>
+          <Splitter.Panel min={0} style={{ display: "flex", flexDirection: "column" }}>
+            <Content
+              key={mode}
+              style={{
+                minWidth: 0,
+                minHeight: 0,
+                overflow: mode === "machines" || mode === "history" ? "hidden" : "auto",
+                background: "#f5f5f5",
+                display: "flex",
+                flexDirection: "column",
+              }}
+            >
+              {error ? <Alert style={{ margin: 16 }} type="error" showIcon message={error} /> : null}
+              {mode === "history" ? (
+                <HistoryPage />
+              ) : mode === "machines" ? (
+                <Machines
+                  vm={vm}
+                  vms={data.vms}
+                  host={data.host}
+                  qmp={data.qmp}
+                  busy={busy}
+                  key={vm?.id || "host"}
+                  summary={vm ? vm.guest_ip : running.length + " running"}
+                  onStart={() => openPage("builder-ready")}
+                  onDevices={() => openPage("passthrough")}
+                  onStop={() => changeMachine("stop")}
+                  onReset={() => changeMachine("reset")}
+                  onOpenVm={(id) => {
+                    setSelectedId(id);
                   }}
                 />
-                <Menu
-                  className="sider-menu"
-                  mode="inline"
-                  style={{ borderInlineEnd: 0 }}
-                  selectedKeys={mode === "settings" ? ["settings"] : []}
-                  items={[{ key: "settings", icon: <SettingOutlined />, label: "Settings" }]}
-                  onClick={() => openPage("settings")}
-                />
-              </div>
-            </Sider>
-          </ConfigProvider>
-          <Content style={{ minWidth: 0, minHeight: 0, overflow: mode === "machines" || mode === "history" ? "hidden" : "auto", background: "#f5f5f5", display: "flex", flexDirection: "column" }}>
-            {error ? <Alert style={{ margin: 16 }} type="error" showIcon message={error} /> : null}
-            {mode === "history" ? <HistoryPage /> : mode === "machines" ? (
-              <Machines
-                vm={vm}
-                vms={data.vms}
-                host={data.host}
-                qmp={data.qmp}
-                busy={busy}
-                summary={pageSummary || running.length + " running"}
-                onStart={start}
-                onStop={stop}
-                onReset={reset}
-                onOpenVm={(id) => { picked.current = true; setSelectedId(id); }}
-              />
-            ) : (
-              <div style={{ padding: 16 }}>
-                {mode === "dashboard" ? <DashboardView host={data.host} vms={data.vms} onOpenVm={(id) => { setSelectedId(id); openPage("machines"); }} /> : null}
-                {mode === "settings" ? <SettingsView config={data.config} /> : null}
-                {isBuilderMode(mode) ? (
-                  <Builder
-                    section={builderSectionOf(mode)}
-                    catalog={data.catalog}
-                    shelf={data.shelf}
-                    runs={data.packs}
-                    vms={data.vms}
-                    host={data.host}
-                    seed={seed}
-                    onOpen={openPage}
-                    onSeed={setSeed}
-                    onRefresh={() => setMenuTick((value) => value + 1)}
-                    onSeedConsumed={() => setSeed(null)}
-                    onLaunchVm={launchVmFromImage}
-                  />
-                ) : null}
-                {mode === "resource" || mode === "iso" || mode === "passthrough" ? (
-                  <Resource
-                    mode={mode}
-                    config={data.config}
-                    shelf={data.shelf}
-                    onOpen={openPage}
-                    onTemplate={(draft) => {
-                      setSeed(draft);
-                      openPage("builder-installing");
-                    }}
-                  />
-                ) : null}
-              </div>
-            )}
-          </Content>
-        </Layout>
+              ) : (
+                <div key={mode} style={{ padding: 16 }}>
+                  {mode === "iso" && (
+                    <Media
+                      items={data.shelf.isos}
+                      install={install}
+                      refresh={() => setMenuTick((v) => v + 1)}
+                    />
+                  )}
+                  {mode === "templates" && <Templates install={install} dirtyRef={templateDirty} />}
+                  {mode === "passthrough" && (
+                    <Alert
+                      showIcon
+                      type="warning"
+                      message="Device preferences are local to this browser. Live passthrough is not yet supported."
+                    />
+                  )}
+                  {mode === "dashboard" ? (
+                    <DashboardView
+                      host={data.host}
+                      vms={data.vms}
+                      onOpenVm={(id) => {
+                        setSelectedId(id);
+                        openPage("machines");
+                      }}
+                    />
+                  ) : null}
+                  {mode === "settings" ? <SettingsView config={data.config} /> : null}
+                  {taskPage && (task ?
+                    <PackRun key={task.id} run={task}
+                      onRefresh={()=>setMenuTick(t=>t+1)}
+                      onOpenImages={()=>openPage("builder-ready")}
+                      onOpenFailures={()=>openPage("builder-failure")}/>
+                    : <Alert type="info" message={data.tasksLoaded ? "Task unavailable. It may have been deleted or the service restarted." : "Loading task…"}
+                        action={<Button onClick={()=>openPage("builder-installing")}>Workbench</Button>}/>)}
+                  {isBuilderMode(mode) ? (
+                    <Builder
+                      section={builderSectionOf(mode)}
+                      catalog={data.catalog}
+                      shelf={data.shelf}
+                      runs={data.packs}
+                      vms={data.vms}
+                      host={data.host}
+                      seed={seed}
+                      onStarted={taskStarted}
+                      onTask={openTask}
+                      onOpen={openPage}
+                      onSeed={setSeed}
+                      onRefresh={() => setMenuTick((value) => value + 1)}
+                      onSeedConsumed={() => setSeed(null)}
+                      onLaunchVm={launchVmFromImage}
+                    />
+                  ) : null}
+                  {mode === "resource" || mode === "passthrough" ? (
+                    <Resource
+                      mode={mode}
+                      config={data.config}
+                      shelf={data.shelf}
+                      onOpen={openPage}
+                      onTemplate={(draft) => {
+                        setSeed(draft);
+                        openPage("builder-installing");
+                      }}
+                    />
+                  ) : null}
+                </div>
+              )}
+            </Content>
+          </Splitter.Panel>
+        </Splitter>
       </Layout>
     </ConfigProvider>
   );

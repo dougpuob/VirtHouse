@@ -9,6 +9,8 @@ name: windows-dev-q35
 vm_name: windows-dev-q35.qcow2
 disk_size: "81920M"
 machine_type: q35
+# Keep WinRM connected while Guest Tools rebinds the NetKVM driver.
+net_device: e1000e
 # The target disk is attached as SATA (AHCI) by plan.py; see the comment there.
 cpus: "4"
 memory: "4096"
@@ -27,29 +29,9 @@ shutdown_command: shutdown /s /t 10 /f /d p:4:1 /c Packer_Shutdown
 shutdown_timeout: 10m
 provisioners:
   - type: powershell
-    script: |
-      # VirtHouse post-install for windows-11-dev: full VirtIO drivers, QEMU Guest Agent,
-      # Git, Python 3.15 (+ python3.exe copy), uv, PowerShell 7 and OpenSSH Server.
-      $ErrorActionPreference = 'Stop'
-      $ProgressPreference = 'SilentlyContinue'
-      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-      function Update-SessionPath {
-          $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-          $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-          $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ';'
-      }
-
-      function Install-Msi([string]$Path) {
-          Write-Output "==> msiexec /i $Path"
-          $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList @('/i', ('"' + $Path + '"'), '/qn', '/norestart') -Wait -PassThru
-          if ($p.ExitCode -notin 0, 3010, 1641) {
-              throw "msiexec failed for $Path with exit code $($p.ExitCode)"
-          }
-          Write-Output "    exit code $($p.ExitCode)"
-      }
-
-      # --- 1. VirtIO guest drivers + QEMU Guest Agent from virtio-win.iso ---
+    stage: 01-preflight
+    minutes: 2
+    prelude: &media |
       $letters = 'D', 'E', 'F', 'G', 'H', 'I', 'J'
       $gt = $null
       $ga = $null
@@ -65,15 +47,79 @@ provisioners:
       }
       if (-not $gt) { throw 'virtio-win-gt-x64.msi not found on drives D: to J: (is virtio-win.iso attached?)' }
       if (-not $ga) { throw 'guest-agent\qemu-ga-x86_64.msi not found on drives D: to J: (is virtio-win.iso attached?)' }
-      Install-Msi $gt
-      Install-Msi $ga
-      $qemuGa = Get-Service -Name 'QEMU-GA' -ErrorAction SilentlyContinue
-      if ($qemuGa) {
-          Set-Service -Name 'QEMU-GA' -StartupType Automatic
-          if ($qemuGa.Status -ne 'Running') { Start-Service -Name 'QEMU-GA' -ErrorAction SilentlyContinue }
+      function Install-Msi([string]$Path, [int]$Seconds) {
+          $log = "C:\Windows\Temp\$stage.log"
+          Write-Output "Installing $Path, log: $log"
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $Path + '"'), '/qn', '/norestart', '/L*v', $log) -PassThru
+          if (!$p.WaitForExit($Seconds * 1000) -or $p.ExitCode -notin 0,3010) {
+              Get-Content $log -Tail 30 -ErrorAction SilentlyContinue
+              throw "MSI failed or timed out: $Path ($($p.ExitCode))"
+          }
+          Write-Output "MSI exit code $($p.ExitCode)"
       }
+    script: |
+      Write-Output "Found $gt and $ga"
+  - type: powershell
+    stage: 02-virtio-msi
+    minutes: 5
+    prelude: *media
+    script: Install-Msi $gt 270
+  - type: powershell
+    stage: 03-qemu-agent-msi
+    minutes: 3
+    prelude: *media
+    script: |
+      Install-Msi $ga 150
+      Set-Service -Name 'QEMU-GA' -StartupType Automatic
+  - type: powershell
+    stage: 04-drivers
+    minutes: 5
+    prelude: *media
+    script: |
+      $disc = Split-Path $gt
+      $osDir = if ([Environment]::OSVersion.Version.Build -ge 22000) { 'w11' } else { 'w10' }
+      $tools = Join-Path $env:ProgramFiles 'VirtHouse\VirtIO'
+      New-Item -ItemType Directory -Path $tools -Force | Out-Null
+      # The MSI and first logon have already staged most drivers.
+      $staged = Get-WindowsDriver -Online | ForEach-Object { Split-Path $_.OriginalFileName -Leaf }
+      $infs = foreach ($component in Get-ChildItem -LiteralPath $disc -Directory) {
+          $source = Join-Path $component.FullName "$osDir\amd64"
+          if (!(Test-Path $source)) { continue }
+          foreach ($inf in Get-ChildItem $source -Filter '*.inf') {
+              if ($staged -notcontains $inf.Name) {
+                  Write-Host "Staging $($inf.Name)"
+                  & pnputil.exe /add-driver $inf.FullName | Out-Host
+                  # 0.1.302 ships a self-signed null-service descriptor for Q35 SMBus.
+                  if ($inf.Name -eq 'smbus.inf' -and $LASTEXITCODE -eq -2146762487) {
+                      Write-Warning 'Skipped optional smbus.inf: untrusted development certificate'
+                      continue
+                  }
+                  if ($LASTEXITCODE -notin 0,3010) { throw "Failed to stage $($inf.Name): $LASTEXITCODE" }
+              } else {
+                  Write-Host "Already staged: $($inf.Name)"
+              }
+              $inf.Name
+          }
+          Get-ChildItem $source -File | Where-Object { $_.Extension -in '.exe','.dll' -and $_.Name -notlike '*-test.exe' } | Copy-Item -Destination $tools -Force
+      }
+      $infs | Set-Content (Join-Path $tools 'drivers.txt')
+      $global:LASTEXITCODE = 0
+      (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks | Set-Content (Join-Path $tools 'boot.txt')
 
-      # --- 2. Make sure winget is available ---
+  - type: powershell
+    stage: 05-winget
+    minutes: 10
+    prelude: &environment |
+      function Update-SessionPath {
+          $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ';'
+      }
+      Update-SessionPath
+      $tools = Join-Path $env:ProgramFiles 'VirtHouse\VirtIO'
+      $wingetPath = Join-Path $tools 'winget-path.txt'
+    script: |
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       function Get-WingetPath {
           Update-SessionPath
           $cmd = Get-Command winget.exe -ErrorAction SilentlyContinue
@@ -107,59 +153,131 @@ provisioners:
           Write-Output '==> downloading Microsoft.DesktopAppInstaller from GitHub microsoft/winget-cli'
           $dir = Join-Path $env:TEMP 'winget-bootstrap'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/winget-cli/releases/latest' -Headers @{ 'User-Agent' = 'VirtHouse' }
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/winget-cli/releases/tags/v1.10.340' -Headers @{ 'User-Agent' = 'VirtHouse' }
           $bundle = $release.assets | Where-Object { $_.name -like '*.msixbundle' } | Select-Object -First 1
           $deps = $release.assets | Where-Object { $_.name -eq 'DesktopAppInstaller_Dependencies.zip' } | Select-Object -First 1
           if (-not $bundle) { throw 'microsoft/winget-cli latest release has no .msixbundle asset' }
           $bundlePath = Join-Path $dir $bundle.name
           Invoke-WebRequest -Uri $bundle.browser_download_url -OutFile $bundlePath -UseBasicParsing
-          $depPaths = @()
+          Invoke-WebRequest -Uri 'https://cdn.winget.microsoft.com/cache/source.msix' -OutFile "$dir\source.msix" -UseBasicParsing
+          if (!$deps) { throw 'Missing DesktopAppInstaller dependencies' }
           if ($deps) {
               $zip = Join-Path $dir $deps.name
               Invoke-WebRequest -Uri $deps.browser_download_url -OutFile $zip -UseBasicParsing
               $depDir = Join-Path $dir 'deps'
               Expand-Archive -LiteralPath $zip -DestinationPath $depDir -Force
-              $depPaths = @(Get-ChildItem -Path $depDir -Recurse -File |
-                  Where-Object { $_.Name -match 'x64' -and $_.Extension -in '.appx', '.msix' } |
-                  ForEach-Object { $_.FullName })
           }
-          try {
-              if ($depPaths.Count -gt 0) {
-                  Add-AppxPackage -Path $bundlePath -DependencyPath $depPaths
-              } else {
-                  Add-AppxPackage -Path $bundlePath
+          # AppX deployment requires an interactive user token, not a WinRM token.
+          $task = 'VirtHouse-AppInstaller'
+          $install = {
+              $ErrorActionPreference = 'Stop'
+              $dir = Join-Path $env:LOCALAPPDATA 'Temp\winget-bootstrap'
+              try {
+                  $bundle = Get-ChildItem $dir -Filter '*.msixbundle' | Select-Object -First 1
+                  $deps = @(Get-ChildItem "$dir\deps" -Recurse -File | Where-Object { $_.FullName -match 'x64' -and $_.Extension -in '.appx','.msix' } | ForEach-Object FullName)
+                  Add-AppxPackage -Path $bundle.FullName -DependencyPath $deps
+                  Add-AppxPackage -Path "$dir\source.msix"
+                  $pkg = Get-AppxPackage Microsoft.DesktopAppInstaller
+                  Join-Path $pkg.InstallLocation 'winget.exe' | Set-Content "$dir\installed.txt"
+              } catch {
+                  $_.Exception.Message | Set-Content "$dir\failure.txt"
+                  Get-AppPackageLog | Select-Object -Last 6 -ExpandProperty Message | Add-Content "$dir\failure.txt"
+                  exit 1
               }
-          } catch {
-              Write-Output "    Add-AppxPackage failed: $($_.Exception.Message)"
           }
-          foreach ($dep in $depPaths) {
-              try { Add-AppxPackage -Path $dep } catch { }
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($install.ToString()))
+          $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -EncodedCommand $encoded"
+          $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
+          Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+          try {
+              Start-ScheduledTask -TaskName $task
+              for ($i = 0; $i -lt 90; $i++) {
+                  if (Test-Path "$dir\failure.txt") { throw (Get-Content "$dir\failure.txt" -Raw) }
+                  if (Test-Path "$dir\installed.txt") { break }
+                  Start-Sleep -Seconds 2
+              }
+              if (!(Test-Path "$dir\installed.txt")) { throw "App Installer timeout: $((Get-ScheduledTaskInfo $task).LastTaskResult)" }
+              $winget = Get-Content "$dir\installed.txt"
+          } finally {
+              Unregister-ScheduledTask -TaskName $task -Confirm:$false
           }
-          Start-Sleep -Seconds 5
-          $winget = Get-WingetPath
       }
       if (-not (Test-Winget $winget)) { throw 'winget.exe is not available after bootstrap' }
       Write-Output "==> winget $(& $winget --version) at $winget"
-      try { & $winget source update --disable-interactivity *> $null } catch { }
+      & $winget show --source winget --id Git.Git --exact --accept-source-agreements --disable-interactivity
+      if ($LASTEXITCODE -ne 0) { throw "WinGet source check failed: $LASTEXITCODE" }
 
-      # --- 3. Install tools with winget (latest versions) ---
+      $winget | Set-Content $wingetPath
+  - type: windows-restart
+  - type: powershell
+    stage: 07-check-virtio
+    minutes: 3
+    script: |
+      (Get-Service QEMU-GA).WaitForStatus('Running',[TimeSpan]::FromSeconds(60))
+      Get-NetAdapter | Format-Table Name,Status,DriverVersion
+  - type: powershell
+    stage: 08-git
+    minutes: 5
+    prelude: &packages |
+      $winget = Get-Content (Join-Path $env:ProgramFiles 'VirtHouse\VirtIO\winget-path.txt')
       function Install-WingetPackage([string]$Id) {
           Write-Output "==> winget install $Id"
-          & $winget install --exact --id $Id --silent --scope machine --accept-package-agreements --accept-source-agreements --disable-interactivity
+          & $winget install --source winget --exact --id $Id --silent --scope machine --accept-package-agreements --accept-source-agreements --disable-interactivity
           $code = $LASTEXITCODE
           if ($code -ne 0) {
               Write-Output "    --scope machine exit code $code; retrying without --scope"
-              & $winget install --exact --id $Id --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+              & $winget install --source winget --exact --id $Id --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
               $code = $LASTEXITCODE
           }
           # -1978335189 = 0x8A15002B: no applicable upgrade (already installed)
           if ($code -ne 0 -and $code -ne -1978335189) {
               throw "winget failed to install $Id (exit code $code)"
           }
-          Update-SessionPath
       }
-      foreach ($id in 'Git.Git', 'Python.Python.3.15', 'astral-sh.uv', 'Microsoft.PowerShell', 'Microsoft.OpenSSH.Preview') {
-          Install-WingetPackage $id
+    script: Install-WingetPackage Git.Git
+  - type: powershell
+    stage: 09-python
+    minutes: 10
+    prelude: *packages
+    script: Install-WingetPackage Python.Python.3.15
+  - type: powershell
+    stage: 10-uv
+    minutes: 5
+    prelude: *packages
+    script: Install-WingetPackage astral-sh.uv
+  - type: powershell
+    stage: 11-powershell
+    minutes: 10
+    prelude: *media
+    script: |
+      # Microsoft.PowerShell now defaults to a per-user MSIX. SSH needs machine-wide pwsh.
+      $msi = Join-Path $env:TEMP 'PowerShell-7.6.0-win-x64.msi'
+      Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.0/PowerShell-7.6.0-win-x64.msi' -OutFile $msi
+      if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne 'ce60d76319739b52b281c744144cd8e942aed9cda02483ce9bd732e140f75982') { throw 'PowerShell MSI checksum mismatch' }
+      Install-Msi $msi 270
+      Remove-Item -LiteralPath $msi
+  - type: powershell
+    stage: 12-openssh
+    minutes: 5
+    prelude: *packages
+    script: Install-WingetPackage Microsoft.OpenSSH.Preview
+  - type: powershell
+    stage: 13-winfsp
+    minutes: 5
+    prelude: *packages
+    script: Install-WingetPackage WinFsp.WinFsp
+  - type: powershell
+    stage: 13-configure
+    minutes: 5
+    prelude: *environment
+    script: |
+      $tools = Join-Path $env:ProgramFiles 'VirtHouse\VirtIO'
+      # VirtioFS should only start when the host provides a filesystem device.
+      if (!(Get-Service VirtioFsSvc -ErrorAction SilentlyContinue)) {
+          New-Service -Name VirtioFsSvc -BinaryPathName ('"' + (Join-Path $tools 'virtiofs.exe') + '"') -StartupType Manual -DependsOn VirtioFsDrv | Out-Null
+      }
+      if (!(Get-Service BalloonService -ErrorAction SilentlyContinue)) {
+          & (Join-Path $tools 'blnsvr.exe') -i
       }
 
       # Python 3.15: add python3.exe next to python.exe
@@ -207,7 +325,8 @@ provisioners:
       Set-Service -Name sshd -StartupType Automatic
       Start-Service -Name sshd
       $agent = Get-Service -Name ssh-agent -ErrorAction SilentlyContinue
-      if ($agent) { Set-Service -Name ssh-agent -StartupType Automatic }
+      Set-Service -Name ssh-agent -StartupType Automatic
+      Start-Service ssh-agent
 
       $rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
       if ($rule) {
@@ -226,30 +345,43 @@ provisioners:
       New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name 'DefaultShell' -Value $pwshPath -PropertyType String -Force | Out-Null
       Write-Output "==> OpenSSH DefaultShell = $pwshPath"
 
-      # --- 5. Verify ---
-      Update-SessionPath
-      Write-Output '===== windows-11-dev verification ====='
-      foreach ($check in @(
-          @{ Name = 'git'; Args = @('--version') },
-          @{ Name = 'python'; Args = @('--version') },
-          @{ Name = 'python3'; Args = @('--version') },
-          @{ Name = 'uv'; Args = @('--version') },
-          @{ Name = 'pwsh'; Args = @('--version') },
-          @{ Name = 'ssh'; Args = @('-V') }
-      )) {
-          $exe = $check.Name
-          if ($exe -eq 'python3') { $exe = Join-Path $pythonDir 'python3.exe' }
-          if ($exe -eq 'python') { $exe = $python }
-          try {
-              $out = (& $exe @($check.Args) 2>&1 | Out-String).Trim()
-              Write-Output "$($check.Name): $out"
-          } catch {
-              Write-Output "$($check.Name): NOT FOUND ($($_.Exception.Message))"
-          }
+  - type: windows-restart
+  - type: powershell
+    stage: 15-verify
+    minutes: 5
+    prelude: *environment
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $tools = Join-Path $env:ProgramFiles 'VirtHouse\VirtIO'
+      Start-Transcript -Path (Join-Path $tools 'verification.log') -Force
+      if ((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks -eq [long](Get-Content (Join-Path $tools 'boot.txt'))) { throw 'Windows did not reboot' }
+      $drivers = Get-WindowsDriver -Online | ForEach-Object { Split-Path $_.OriginalFileName -Leaf }
+      $expected = Get-Content (Join-Path $tools 'drivers.txt')
+      if ([Environment]::OSVersion.Version.Build -ge 22000) {
+          $expected = 'balloon','netkvm','fwcfg','pvpanic','qemufwcfg','qemupciserial','vioprot','viofs','viogpudo','vioinput','viomem','viorng','vioscsi','vioser','viosock','viostor' | ForEach-Object { "$_.inf" }
       }
-      Get-Service -Name sshd, 'QEMU-GA' -ErrorAction SilentlyContinue | Format-Table -AutoSize Name, Status, StartType | Out-String | Write-Output
-      Get-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell | Select-Object DefaultShell | Out-String | Write-Output
-      Write-Output '===== windows-11-dev post-install done ====='
+      foreach ($inf in $expected) {
+          if ($drivers -notcontains $inf) { throw "Missing VirtIO driver: $inf" }
+          Write-Output "Driver OK: $inf"
+      }
+      foreach ($file in 'blnsvr','netkvmco','netkvmp','virtiofs','vgpusrv','viogpuap','viogpures','viosockwspsvc','vstbridge') {
+          if (!(Test-Path (Join-Path $tools "$file.exe"))) { throw "Missing VirtIO helper: $file" }
+      }
+      $bad = Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\VEN_1AF4*' -and $_.Status -ne 'OK' }
+      if ($bad) { throw "VirtIO device error: $($bad.InstanceId)" }
+      foreach ($exe in 'git','python','python3','uv','pwsh','winget') {
+          $version = & $exe --version
+          if ($LASTEXITCODE -ne 0 -or !$version) { throw "Version check failed: $exe" }
+          if ($exe -like 'python*' -and $version -notmatch '^Python 3\.15\.') { throw "Wrong Python: $version" }
+          Write-Output "$exe = $version"
+      }
+      foreach ($name in 'sshd','ssh-agent','QEMU-GA') {
+          $service = Get-Service $name
+          $service.WaitForStatus('Running',[TimeSpan]::FromSeconds(60))
+          Write-Output "Service running: $name"
+      }
+      Get-Service VirtioFsSvc,WinFsp.Launcher | Format-Table -AutoSize
+      Stop-Transcript
 
 floppy_files:
   Autounattend.xml: &unattend |

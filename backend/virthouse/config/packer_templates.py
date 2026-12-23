@@ -109,6 +109,11 @@ class PackerTemplate(BaseModel):
         return str(value)
 
 
+    @property
+    def is_windows(self) -> bool:
+        return "windows" in self.id.lower() or self.communicator == "winrm"
+
+
 class PackerTemplateError(Exception):
     """Template file could not be loaded or validated."""
 

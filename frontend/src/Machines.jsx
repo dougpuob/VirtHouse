@@ -1,5 +1,6 @@
+import HostScreen from "./HostScreen.jsx";
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Card, ConfigProvider, Descriptions, Form, Input, Select, Space, Splitter, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, Button, Popconfirm, Card, ConfigProvider, Descriptions, Form, Input, Select, Space, Splitter, Table, Tabs, Tag, Typography } from "antd";
 import {
   clock,
   recordingFor,
@@ -15,6 +16,7 @@ import {
 const { Text, Paragraph, Title } = Typography;
 
 const HOST_OPTIONS = [
+  { value: "", label: "—" },
   { value: "overview", label: "Overview" },
   { value: "host-screen", label: "Screen" },
   { value: "processes", label: "Processes" },
@@ -57,12 +59,13 @@ function loadHostView(saved) {
   return "overview";
 }
 
-function loadPanes() {
+function loadPanes(hostPage) {
   try {
-    const saved = JSON.parse(localStorage.getItem("virthouse.panes") || "{}");
+    const saved = JSON.parse(localStorage.getItem(hostPage?"virthouse.hostPanes":"virthouse.panes") || "{}");
     const sizes = saved.sizes && typeof saved.sizes === "object" ? saved.sizes : {};
     const grid = sizes["4"] && typeof sizes["4"] === "object" ? sizes["4"] : {};
     return {
+      hostViews: Array.isArray(saved.hostViews)?saved.hostViews:[loadHostView(saved),"host-screen","processes",""],
       layout: LAYOUTS.some((item) => item.id === saved.layout) ? saved.layout : "4",
       hostView: loadHostView(saved),
       vmViews: Array.isArray(saved.vmViews) ? saved.vmViews : ["screen", "information", "network", "qmp"],
@@ -77,9 +80,10 @@ function loadPanes() {
   }
 }
 
-function writePanes(panes) {
-  localStorage.setItem("virthouse.panes", JSON.stringify({
+function writePanes(panes,hostPage) {
+  localStorage.setItem(hostPage?"virthouse.hostPanes":"virthouse.panes", JSON.stringify({
     layout: panes.layout,
+    hostViews: panes.hostViews,
     hostView: panes.hostView,
     vmViews: panes.vmViews,
     sizes: panes.sizes,
@@ -297,21 +301,6 @@ function HostOverview({ host, vms, onOpenVm }) {
   );
 }
 
-function HostScreen({ expanded, onExpand }) {
-  const src = "/ui/vnc.html?v=host7&host=1";
-  return (
-    <div style={expanded ? { position: "fixed", inset: 24, zIndex: 1100, background: "#fff", display: "flex", flexDirection: "column", borderRadius: 8, overflow: "hidden", boxShadow: "0 12px 40px rgba(0,0,0,.28)" } : { display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      {expanded ? (
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", borderBottom: "1px solid #f0f0f0" }}>
-          <Text strong>Screen</Text>
-          <Button size="small" onClick={() => onExpand(false)}>Close</Button>
-        </div>
-      ) : null}
-      <iframe title="Screen" src={src} style={{ flex: 1, width: "100%", border: 0, background: "#111", minHeight: 0 }} />
-    </div>
-  );
-}
-
 function HostProcesses({ host }) {
   if (!host) return <Text type="secondary">Host usage is not loaded.</Text>;
   return (
@@ -339,6 +328,7 @@ function CellView({ view, vm, vms, host, qmp, frameRef, screenNote, setScreenNot
   if (view === "screen") {
     if (!ownsScreen) return <Text type="secondary">Screen view is open in another cell.</Text>;
     if (!vm || (vm.status !== "booting" && vm.status !== "ready")) {
+      if (vm?.error) return <Alert type="error" showIcon message={vm.name + " · " + vm.status} description={vm.error} />;
       return <Text type="secondary">{vm ? `${vm.name} is ${vm.status}.` : "Select a machine in the menu."}</Text>;
     }
     const src = `/ui/vnc.html?v=3&id=${encodeURIComponent(vm.id)}`;
@@ -374,7 +364,7 @@ function CellView({ view, vm, vms, host, qmp, frameRef, screenNote, setScreenNot
     if (qmp.error) return <Alert type="error" showIcon message={qmp.error} />;
     return (
       <Space direction="vertical" style={{ width: "100%" }}>
-        <Alert type={qmp.guest_agent ? "success" : "warning"} showIcon message={qmp.guest_agent ? "QEMU guest agent is running." : "QEMU guest agent is not installed. Showing what QEMU can read without it."} />
+        <Alert type={qmp.guest_agent ? "success" : "warning"} showIcon message={qmp.guest_agent ? "QEMU guest agent is running." : "QEMU guest agent is not responding. Showing what QEMU can read without it."} />
         <Facts items={[["QEMU", qmp.qemu_version], ["Status", qmp.status], ["KVM", qmp.kvm ? "on" : "off"], ["CPUs", qmp.cpu_count], ["Memory", `${qmp.memory_base_mb} MB`], ["Plugged", `${qmp.memory_plugged_mb} MB`]]} />
         <Table
           size="small"
@@ -396,27 +386,25 @@ function CellView({ view, vm, vms, host, qmp, frameRef, screenNote, setScreenNot
   return null;
 }
 
-export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, onStop, onReset, onOpenVm }) {
-  const [panes, setPanes] = useState(loadPanes);
+export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, onDevices, onStop, onReset, onOpenVm }) {
+  const [panes, setPanes] = useState(()=>loadPanes(!vm));
   const [expanded, setExpanded] = useState(false);
   const [screenNote, setScreenNote] = useState("");
   const frameRef = useRef(null);
   const hostPage = !vm;
-  const def = hostPage ? LAYOUTS[0] : (LAYOUTS.find((item) => item.id === panes.layout) || LAYOUTS[3]);
-  const count = def.cols * def.rows;
-  const views = hostPage ? [panes.hostView || "overview"] : panes.vmViews.slice(0, count);
-  while (views.length < count) views.push("");
-  const screenIndex = views.findIndex((view) => view === "screen");
+  const def=LAYOUTS.find(item=>item.id===panes.layout)||LAYOUTS[3];
+  const views=(hostPage?(panes.hostViews||["overview","host-screen","processes",""]):panes.vmViews).slice(0,def.cols*def.rows);
+  const screenIndex=views.indexOf(hostPage?"host-screen":"screen");
 
   function save(next) {
     setPanes(next);
-    writePanes(next);
+    writePanes(next,hostPage);
   }
 
   function remember(key, next, persist) {
     setPanes((current) => {
       const updated = { ...current, sizes: { ...current.sizes, [key]: next } };
-      if (persist) writePanes(updated);
+      if (persist) writePanes(updated,hostPage);
       return updated;
     });
   }
@@ -424,7 +412,7 @@ export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, o
   function rememberGrid(part, next, persist) {
     setPanes((current) => {
       const updated = { ...current, sizes: { ...current.sizes, "4": { ...current.sizes["4"], [part]: next } } };
-      if (persist) writePanes(updated);
+      if (persist) writePanes(updated,hostPage);
       return updated;
     });
   }
@@ -483,14 +471,12 @@ export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, o
   }
 
   function setView(index, value) {
-    if (hostPage) {
-      save({ ...panes, hostView: value });
-      return;
-    }
-    const list = panes.vmViews.slice();
-    while (list.length < 4) list.push("");
-    list[index] = value;
-    save({ ...panes, vmViews: list });
+    const key=hostPage?"hostViews":"vmViews";
+    const list=(panes[key]||views).slice();
+    const existing=list.indexOf(value);
+    if(existing>=0 && (value==="screen"||value==="host-screen"))list[existing]=list[index];
+    list[index]=value;
+    save({...panes,[key]:list});
   }
 
   return (
@@ -499,19 +485,21 @@ export default function Machines({ vm, vms, host, qmp, busy, summary, onStart, o
         <Text strong>{vm ? vm.name : (host && host.hostname) || "This host"}</Text>
         {vm ? <Tag color={statusColor(vm.status)}>{vm.status}</Tag> : null}
         <Text type="secondary">{summary}</Text>
-        <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-          <Button type="primary" loading={busy === "start"} onClick={onStart}>Start Ubuntu 24.04</Button>
-          {hostPage ? null : (
-            <>
-              <Button loading={busy === "reset"} onClick={onReset}>Reset</Button>
-              <Button danger loading={busy === "stop"} onClick={onStop}>Stop</Button>
+        <div style={{ marginLeft: "auto", display: "flex", gap: 8, flexWrap:"wrap" }}>
+          <Button type="primary" onClick={onStart}>Launch RVM</Button>
+          {hostPage ? <Button onClick={onDevices}>Devices</Button> : <>
+            <Popconfirm key={vm.id+"reset"} title={"Reset "+vm.name+" to base?"} description="All disk changes in this session will be discarded." onConfirm={onReset} okText="Discard and restart">
+              <Button disabled={!!busy} loading={busy==="reset"}>Reset to base</Button>
+            </Popconfirm>
+            <Popconfirm key={vm.id+"destroy"} title={"Destroy "+vm.name+"?"} description="Stop this VM and delete its temporary disk. The base image stays intact." onConfirm={onStop} okText="Destroy" okButtonProps={{danger:true}}>
+              <Button disabled={!!busy} danger loading={busy==="stop"}>Destroy</Button>
+            </Popconfirm>
+          </>}
               <Button.Group>
                 {LAYOUTS.map((item) => (
                   <Button key={item.id} type={panes.layout === item.id ? "primary" : "default"} onClick={() => save({ ...panes, layout: item.id })}>{item.label}</Button>
                 ))}
               </Button.Group>
-            </>
-          )}
         </div>
       </div>
       <div style={{ flex: 1, minHeight: 0, minWidth: 0, padding: 8, background: "#f5f5f5", display: "flex" }}>

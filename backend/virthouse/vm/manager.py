@@ -7,11 +7,15 @@ import json
 import logging
 import os
 import signal
+import socket
 import subprocess
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from virthouse.config.models import SystemConfig
+from virthouse.config.images import ImageCatalog
+from virthouse.config.packer_templates import list_templates
 from virthouse.history.store import HistoryStore
 from virthouse.vm import overlay as overlay_mod
 from virthouse.vm import process as process_mod
@@ -23,7 +27,41 @@ from virthouse.vm.resources import HostResources, ensure_capacity, read_host_res
 
 logger = logging.getLogger(__name__)
 
-_VNC_BASE = 5900
+# Packer reserves 5900–5999 before its QEMU actually binds.
+_RVM_PORTS = range(6100, 6200)
+
+
+def _boot_options(spec: VmSpec, template_id: str = "") -> tuple[list[str], bool]:
+    if template_id:
+        template = next((t for t in list_templates() if t.id == template_id), None)
+        if template is None:
+            raise VmError(f"Missing template {template_id} for {spec.base_image}")
+    else:
+        template = next((t for t in list_templates() if t.vm_name == spec.base_image), None)
+    if not template:
+        return [], False
+    if template.firmware != "uefi" or any(arg == "-bios" or "pflash" in arg for arg in spec.extra_qemu_args):
+        return [], template.is_windows
+    if not template.efi_code or not template.efi_vars:
+        raise VmError(f"Missing UEFI firmware paths for {spec.base_image}")
+    # Keep NVRAM writes private to this boot, just like the disposable disk overlay.
+    return [
+        "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={template.efi_code}",
+        "-drive", f"if=pflash,unit=1,format=raw,snapshot=on,file={template.efi_vars}",
+    ], template.is_windows
+
+
+def _boot_error(record: RuntimeRecord, code: int | None) -> str:
+    if record.qmp_socket:
+        try:
+            with Path(record.qmp_socket).with_suffix(".log").open("rb") as log:
+                log.seek(max(0, log.seek(0, os.SEEK_END) - 4096))
+                for line in log:
+                    if b"-vnc" in line and b"Address already in use" in line:
+                        return f"VNC port {record.vnc_port} is already in use. Launch a new RVM."
+        except OSError:
+            pass
+    return f"QEMU exited before the guest was ready. Exit code {code}."
 
 
 def _success_message(action: str, record: RuntimeRecord, spec: VmSpec) -> str:
@@ -43,7 +81,9 @@ _ACTIVE = {"pending", "starting", "booting", "ready"}
 
 
 class VmManager:
-    def __init__(self, config: SystemConfig, history: HistoryStore | None = None) -> None:
+    def __init__(self, config: SystemConfig, history: HistoryStore | None = None, *,
+                 catalog: Callable[[], ImageCatalog] | None = None) -> None:
+        self._catalog = catalog
         self._config = config
         self._history = history
         self._records: dict[str, RuntimeRecord] = {}
@@ -210,6 +250,7 @@ class VmManager:
         record.error = None
         record.pid = None
         try:
+            record.vnc_port = self._next_vnc_port()
             await self._boot(record, spec, base, action="vm.reset")
         except Exception as exc:
             record.status = "failed"
@@ -230,12 +271,19 @@ class VmManager:
         try:
             overlay_mod.create_overlay(base, overlay)
             qmp_socket.parent.mkdir(parents=True, exist_ok=True)
+            kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+            if not kvm:
+                logger.warning("Cannot access /dev/kvm; using slower TCG for %s", record.id)
+            images = self._catalog().images if self._catalog else []
+            template_id = next((i.template_id for i in images if i.file == spec.base_image), "")
+            firmware, sata = _boot_options(spec, template_id)
             proc = process_mod.spawn(
                 process_mod.qemu_argv(
                     self._config.qemu.binary,
                     record,
-                    spec.extra_qemu_args,
-                    kvm=Path("/dev/kvm").exists(),
+                    firmware + spec.extra_qemu_args,
+                    kvm=kvm,
+                    sata=sata,
                 ),
                 qmp_socket.with_suffix(".log"),
             )
@@ -326,10 +374,16 @@ class VmManager:
 
     def _next_vnc_port(self) -> int:
         used = {record.vnc_port for record in self._records.values() if record.vnc_port}
-        port = _VNC_BASE
-        while port in used:
-            port += 1
-        return port
+        for port in _RVM_PORTS:
+            if port in used:
+                continue
+            with socket.socket() as probe:
+                try:
+                    probe.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+                return port
+        raise VmError("No VNC port is available for an RVM.")
 
     async def _watch(self, record: RuntimeRecord) -> None:
         loop = asyncio.get_running_loop()
@@ -343,8 +397,9 @@ class VmManager:
                 proc = self._procs.get(record.id)
                 if proc is None or proc.poll() is not None:
                     record.status = "failed"
-                    record.error = "qemu process exited"
+                    record.pid = None
                     code = None if proc is None else proc.returncode
+                    record.error = _boot_error(record, code)
                     logger.info("vm %s qemu exited", record.id)
                     self._note(
                         level="error",
@@ -353,7 +408,7 @@ class VmManager:
                         subject_id=record.id,
                         subject_name=record.name,
                         generation=self._generations.get(record.id, 0),
-                        message=f"QEMU exited before the guest was ready. Exit code {code}.",
+                        message=record.error,
                         detail={"exit_code": code},
                     )
                     return

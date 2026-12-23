@@ -135,8 +135,7 @@ async def guest_agent_up(socket_path: Path, timeout: float = 0.4) -> bool:
     except (OSError, TimeoutError):
         return False
     try:
-        await asyncio.wait_for(reader.readline(), timeout=timeout)
-        await _execute(reader, writer, "qmp_capabilities", timeout)
+        # QGA (unlike QMP) sends no greeting and needs no capability negotiation.
         await _execute(reader, writer, "guest-ping", timeout)
     except (OSError, TimeoutError, ConnectionError, RuntimeError, json.JSONDecodeError):
         return False

@@ -58,14 +58,15 @@ def test_home_page_is_served() -> None:
     assert script.status_code == 200
     text = page.text + script.text
     for label in (
-        "Start Ubuntu 24.04",
-        "Dashboard",
+        "Launch RVM",
+        "Overview",
         "Machines",
-        "Builder",
-        "Resource",
+        "Workbench",
+        "ISO Files",
+        "Packer Templates",
         "History",
         "Install",
-        "Images",
+        "VM Images",
         "Settings",
         "Screen view",
         "Screen control",

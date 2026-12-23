@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import shutil
+import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -54,6 +56,7 @@ def _enrich_catalog(catalog: ImageCatalog, bases: Path) -> ImageCatalog:
                 name=item.name,
                 file=item.file,
                 status=item.status,
+                template_id=item.template_id,
                 bytes=size,
                 modified_at=modified_at,
             )
@@ -66,6 +69,21 @@ async def get_images(request: Request, config: ConfigDep) -> ImageCatalog:
     """Return build status and usable-image status with file metadata."""
     bases = Path(config.paths.bases).expanduser().resolve()
     return _enrich_catalog(request.app.state.images, bases)
+
+
+def publish_copy(source: Path, target: Path, name: str, catalog: ImageCatalog) -> None:
+    """Publish a complete disk without replacing an existing catalog entry or file."""
+    if any(i.name == name or i.file == target.name for i in catalog.images) or os.path.lexists(target):
+        raise ImageError("This image already exists. Choose a new name.")
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".promote-") as tmp:
+        with source.open("rb") as src:
+            shutil.copyfileobj(src, tmp, 1024 * 1024)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        try:
+            os.link(tmp.name, target)
+        except FileExistsError:
+            raise ImageError("Another image already uses this file.") from None
 
 
 @router.post("/promote", response_model=ImageCatalog)
@@ -93,9 +111,11 @@ async def promote_image(body: PromoteRequest, request: Request, config: ConfigDe
             if record.status in _ACTIVE and record.base_image == disk_name:
                 raise ImageError(f"base image {disk_name} is in use by a running VM.")
 
-    shutil.copy2(source, target)
-    catalog = upsert_image(request.app.state.images, image_name, disk_name, "usable")
-    catalog = upsert_build(catalog, build, "done")
+    publish_copy(source, bases / disk_name, image_name, request.app.state.images)
+    catalog = request.app.state.images
+    template_id = next((b.template_id for b in catalog.builds if b.name == build), "")
+    catalog = upsert_image(catalog, image_name, disk_name, "usable", template_id)
+    catalog = upsert_build(catalog, build, "done", template_id)
     path = getattr(request.app.state, "images_path", None) or DEFAULT_IMAGES_PATH
     save_images(catalog, path)
     request.app.state.images = catalog

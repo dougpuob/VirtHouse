@@ -14,10 +14,17 @@ def qemu_argv(
     extra_args: list[str],
     *,
     kvm: bool,
+    sata: bool = False,
 ) -> list[str]:
     if record.vnc_port is None or record.overlay is None or record.qmp_socket is None:
         raise ValueError("runtime record is missing overlay, qmp socket, or vnc port")
     display = record.vnc_port - 5900
+    disk = ["-drive", f"file={record.overlay},if=virtio,format=qcow2"]
+    if sata:
+        disk = [
+            "-drive", f"file={record.overlay},if=none,id=satahd,format=qcow2",
+            "-device", "ide-hd,drive=satahd,bus=ide.3",
+        ]
     args = [
         binary,
         "-name",
@@ -30,8 +37,7 @@ def qemu_argv(
         str(record.memory_mb),
         "-smp",
         str(record.cpus),
-        "-drive",
-        f"file={record.overlay},if=virtio,format=qcow2",
+        *disk,
         "-netdev",
         (
             "user,id=net0,"

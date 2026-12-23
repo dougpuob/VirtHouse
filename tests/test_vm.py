@@ -29,6 +29,35 @@ def _config() -> SystemConfig:
     return cfg
 
 
+def test_rvm_uses_private_uefi_vars_for_ubuntu_desktop() -> None:
+    from virthouse.vm.manager import _boot_options
+
+    spec = VmSpec(name="desktop", base_image="ubuntu2404-q35.qcow2", cpus=4, memory_mb=4096)
+    args, sata = _boot_options(spec)
+    assert not sata
+    assert "readonly=on" in args[1] and "OVMF_CODE" in args[1]
+    assert "snapshot=on" in args[3] and "OVMF_VARS" in args[3]
+    spec.extra_qemu_args = ["-bios", "custom.fd"]
+    assert _boot_options(spec) == ([], False)
+    spec.extra_qemu_args = []
+    spec.base_image = "legacy.qcow2"
+    assert _boot_options(spec) == ([], False)
+
+
+def test_custom_windows_image_uses_catalog_template(tmp_path: Path) -> None:
+    from virthouse.config.images import ImageCatalog, load_images, save_images, upsert_image
+    from virthouse.vm.manager import _boot_options
+
+    spec = VmSpec(name="custom", base_image="custom.qcow2", cpus=6, memory_mb=8192)
+    catalog = upsert_image(ImageCatalog(), spec.name, spec.base_image, "usable", "windows-11")
+    path = save_images(catalog, tmp_path / "images.yaml")
+    image = load_images(path).images[0]
+    assert image.template_id == "windows-11"
+    args, sata = _boot_options(spec, image.template_id)
+    assert sata
+    assert "OVMF_CODE" in args[1] and "OVMF_VARS" in args[3]
+
+
 def test_assign_subnet_steps_the_third_octet() -> None:
     assert assign_subnet("192.168.100.0/24", 0) == (
         "192.168.100.0/24",
@@ -78,6 +107,9 @@ def test_qemu_commands_use_overlay_and_assigned_address(tmp_path: Path) -> None:
     assert argv[:3] == ["qemu-system-x86_64", "-name", "abc"]
     assert "-accel" in argv and argv[argv.index("-accel") + 1] == "tcg"
     assert f"file={record.overlay},if=virtio,format=qcow2" in argv
+    windows = qemu_argv("qemu-system-x86_64", record, [], kvm=True, sata=True)
+    assert f"file={record.overlay},if=none,id=satahd,format=qcow2" in windows
+    assert "ide-hd,drive=satahd,bus=ide.3" in windows
     assert "net=192.168.100.0/24,host=192.168.100.1,dhcpstart=192.168.100.2" in "".join(argv)
     assert argv[-2:] == ["-serial", "none"]
     assert "virtio-serial" not in argv
@@ -135,3 +167,27 @@ def test_api_reports_insufficient_memory() -> None:
         )
         assert response.status_code == 400
         assert response.json()["detail"].startswith("memory insufficient")
+
+
+def test_rvm_avoids_packer_and_external_listeners(monkeypatch) -> None:
+    import socket
+    from virthouse.vm import manager
+
+    assert min(manager._RVM_PORTS) >= 6000
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        monkeypatch.setattr(manager, "_RVM_PORTS", [listener.getsockname()[1]])
+        with pytest.raises(VmError, match="No VNC port"):
+            manager.VmManager(_config())._next_vnc_port()
+
+
+def test_vnc_failure_message(tmp_path) -> None:
+    from virthouse.vm import manager
+
+    record = manager.VmManager(_config())._new_record(
+        VmSpec(name="test", base_image="test.qcow2", cpus=1, memory_mb=1024)
+    )
+    record.qmp_socket = str(tmp_path / "test.sock")
+    (tmp_path / "test.log").write_text("qemu: -vnc 127.0.0.1:200: Address already in use")
+    assert f"VNC port {record.vnc_port} is already in use" in manager._boot_error(record, 1)

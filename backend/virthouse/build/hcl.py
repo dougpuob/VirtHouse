@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+from virthouse.build.errors import BuildError
 from virthouse.build.screen import hcl_string
 from virthouse.config.packer_templates import PackerTemplate
 
@@ -110,6 +112,12 @@ def render_hcl(
     lines.append('  sources = ["source.qemu.image"]')
     for item in template.provisioners:
         kind = str(item.get("type") or "")
+        stage = item.get('stage')
+        if stage and not re.fullmatch(r'[a-zA-Z0-9_-]+', str(stage)):
+            raise BuildError('Invalid provisioning stage name')
+        if kind == "windows-restart":
+            lines.extend(['  provisioner "windows-restart" {', '    restart_timeout = "10m"', '  }'])
+            continue
         if kind == "file":
             source = str(item.get("source") or "").strip()
             destination = str(item.get("destination") or "").strip()
@@ -131,6 +139,17 @@ def render_hcl(
         # so a provisioner marked type: powershell is rendered as a PowerShell step.
         kind_hcl = "powershell" if kind == "powershell" else "shell"
         lines.append(f'  provisioner "{kind_hcl}" {{')
+        if kind_hcl == "powershell":
+            minutes = int(item.get('minutes', 45))
+            lines.append(f'    timeout = "{minutes}m"')
+            if stage:
+                script = [
+                    "$ErrorActionPreference = 'Stop'", "$ProgressPreference = 'SilentlyContinue'",
+                    f"$stage = '{stage}'", "Write-Output \"VH_STAGE $stage START\"",
+                    'try {', *str(item.get('prelude', '')).splitlines(), *script,
+                    '} catch {', '  Write-Output "VH_STAGE $stage FAILED: $_ at $($_.InvocationInfo.PositionMessage)"',
+                    '  exit 1', '}', 'Write-Output "VH_STAGE $stage OK"', 'exit 0',
+                ]
         lines.append("    inline = [")
         for line in script:
             lines.append(f"      {hcl_string(line)},")

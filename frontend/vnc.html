@@ -7,7 +7,7 @@
   <style>
     html, body, #screen { margin: 0; height: 100%; background: #111; }
     #screen { overflow: hidden; }
-    #status { position: absolute; top: 0.5rem; left: 0.75rem; color: #ddd; }
+    #status { position: absolute; top: 0.5rem; left: 0.75rem; color: #ddd; z-index: 1; max-width: 38rem; line-height: 1.5; font: 15px/1.5 system-ui; }
   </style>
 </head>
 <body>
@@ -29,7 +29,51 @@
       style.textContent = "#screen, #screen * { cursor: none !important; }";
       document.head.appendChild(style);
     }
-    if (!hostDesktop && !id && !buildId) {
+    async function checkDesktop() {
+      status.textContent = "Connecting to the host desktop…";
+      for (let attempt = 0; attempt < 12; attempt++) {
+        try {
+          const res = await fetch("/api/v1/resources/screen", {
+            cache: "no-store", signal: AbortSignal.timeout(4000),
+          });
+          if (res.ok && res.headers.get("content-type")?.startsWith("image/jpeg")) {
+            await res.body?.cancel();
+            return "";
+          }
+          const { detail, transport } = await res.json();
+          if (transport === "x11vnc") {
+            if (!window.isSecureContext) return "Use HTTPS or an SSH tunnel to localhost for Host VNC.";
+            return "";
+          }
+          if (detail?.includes("ServiceUnknown") && detail.includes("org.gnome.Mutter")) {
+            return "No desktop session detected. Sign in on the host using Ubuntu on Xorg, then retry. Host VNC cannot display the initial login screen.";
+          }
+          if (detail?.includes("Session creation inhibited")) {
+            return "GNOME blocked desktop sharing. If the host is locked, unlock it locally and retry.";
+          }
+          if (detail !== "Opening the host display.") {
+            return detail || "Host desktop unavailable.";
+          }
+        } catch {
+          return "Cannot reach the host desktop service.";
+        }
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+      return "Timed out waiting for the host desktop.";
+    }
+
+    function showDesktopError(reason) {
+      const retry = document.createElement("button");
+      retry.textContent = "Retry";
+      retry.onclick = () => location.reload();
+      status.replaceChildren(reason, document.createElement("br"),
+        document.createElement("br"), retry);
+    }
+
+    const desktopError = hostDesktop ? await checkDesktop() : "";
+    if (desktopError) {
+      showDesktopError(desktopError);
+    } else if (!hostDesktop && !id && !buildId) {
       status.textContent = "Missing VM id. Open /ui/vnc.html?id=<vm id>.";
     } else if (typeof RFB !== "function") {
       status.textContent = "noVNC client failed to load.";
@@ -78,15 +122,36 @@
       });
       canvasWatcher.observe(screen, { childList: true, subtree: true });
 
+      if (hostDesktop) rfb.addEventListener("credentialsrequired", () => {
+        const form = document.createElement("form");
+        const password = document.createElement("input");
+        password.type = "password";
+        password.autocomplete = "off";
+        password.placeholder = "Host VNC password";
+        const submit = document.createElement("button");
+        submit.textContent = "Connect";
+        form.append(password, submit);
+        form.onsubmit = event => {
+          event.preventDefault();
+          rfb.sendCredentials({password: password.value});
+          password.value = "";
+          status.textContent = "Connecting…";
+        };
+        status.replaceChildren("Use the VNC password from ~/.config/virthouse/host-vnc.pass on the host.", form);
+        password.focus();
+      });
       rfb.addEventListener("connect", () => {
         api.connected = true;
+        status.textContent = "";
         publishSize();
         requestAnimationFrame(publishSize);
         setTimeout(publishSize, 250);
       });
       rfb.addEventListener("disconnect", (event) => {
         api.connected = false;
-        if (!event.detail.clean) {
+        if (hostDesktop) {
+          checkDesktop().then(reason => showDesktopError(reason || "Host VNC disconnected."));
+        } else if (!event.detail.clean) {
           status.textContent = "VNC connection failed.";
         }
       });

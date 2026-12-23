@@ -47,6 +47,7 @@ class IsoItem:
     os: str
     recipe_id: str | None = None
     recipe_title: str | None = None
+    sha256: str = ""
     login: str = ""
 
 
@@ -77,6 +78,16 @@ class PlannedBuild:
     login: str = ""
 
 
+def cached_digest(path: Path) -> str:
+    sidecar = path.with_name(path.name + ".sha256")
+    try:
+        with sidecar.open("rb") as stream:
+            value = stream.read(72).decode("ascii").strip().removeprefix("sha256:")
+    except (OSError, UnicodeError):
+        return ""
+    return value if re.fullmatch(r"[a-fA-F0-9]{64}", value) else ""
+
+
 def list_isos(isos_dir: str | Path) -> list[IsoItem]:
     """Return *.iso files in the ISO directory, newest name first by title."""
     root = Path(isos_dir).expanduser()
@@ -91,6 +102,7 @@ def list_isos(isos_dir: str | Path) -> list[IsoItem]:
             IsoItem(
                 name=path.name,
                 bytes=path.stat().st_size,
+                sha256=cached_digest(path),
                 title=_title(path.name, template),
                 os=_os_kind(path.name, template),
                 recipe_id=template.id if template else None,
@@ -154,6 +166,10 @@ def plan_from_iso(
                 f"Could not tell which operating system {iso_name} is. "
                 f"Choose the operating system yourself. Available: {supported}."
             )
+    if chosen:
+        detected = match_template(iso_name)
+        if detected and detected.is_windows != selected.is_windows:
+            raise BuildError(f"ISO {iso_name} matches {detected.title}, not {selected.title}. Choose a compatible ISO.")
     template = _with_firmware(selected)
     template = bind_build_passwords(template)
     checksum = iso_checksum(iso_path)
@@ -166,15 +182,28 @@ def plan_from_iso(
         if rebuilt is not None:
             boot_iso = rebuilt
             boot_checksum = iso_checksum(rebuilt)
+    leaf = unique_name(work, name.strip() if name and name.strip() else template.name or Path(iso_name).stem)
+    return _render_plan(template, work, leaf, iso_name, checksum, boot_iso, boot_checksum, _find_virtio_win(isos) if template.is_windows else None)
+
+
+def preview_plan(template: PackerTemplate, config: SystemConfig) -> PlannedBuild:
+    """Render a draft without reading, hashing or rebuilding installation media."""
+    work = Path(config.paths.work).expanduser().resolve()
+    isos = Path(config.paths.isos).expanduser().resolve()
+    checksum = "sha256:" + "0" * 64
+    return _render_plan(_with_firmware(template), work, safe_name(template.name or template.id),
+                        "preview.iso", checksum, isos / "preview.iso", checksum, isos / "virtio-win.iso")
+
+
+def _render_plan(template: PackerTemplate, work: Path, leaf: str, iso_name: str, checksum: str,
+                 boot_iso: Path, boot_checksum: str, virtio: Path | None) -> PlannedBuild:
     extra_qemuargs: list[list[str]] = []
     if _is_windows(template):
-        virtio = _find_virtio_win(isos)
         if virtio is None:
             raise BuildError(VIRTIO_WIN_HINT)
         # Windows 11 24H2 Setup rejects the virtio storage driver when it is loaded
         # automatically (DriverPaths or drvload), so install onto a SATA (AHCI) disk,
-        # which Windows supports out of the box. First logon stages viostor/NetKVM so
-        # the finished image boots on the virtio disk and NIC VirtHouse VMs use.
+        # which Windows supports out of the box. Keep the same controller at runtime.
         # QEMU 11 has no "if=sata", so the disk is attached as if=none + ide-hd.
         # Any -drive in qemuargs replaces all of Packer's -drive arguments (target
         # disk, install ISO, answer CD, UEFI pflash), so list them all here. The
@@ -190,7 +219,9 @@ def plan_from_iso(
                     "cache=writeback,discard=ignore",
                 ],
                 ["-device", "ide-hd,drive=satahd,bus=ide.3"],
-                ["-device", "virtio-net,netdev=user.0"],
+                ["-chardev", "null,id=qga0"],
+                ["-device", "virtio-serial"],
+                ["-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0"],
                 [
                     "-drive",
                     f"file={boot_iso},if=ide,index=0,id=cdrom0,media=cdrom",
@@ -199,7 +230,6 @@ def plan_from_iso(
                 ["-drive", f"file={template.efi_code.strip()},if=pflash,unit=0,format=raw,readonly=on"],
             ]
         )
-    leaf = unique_name(work, name.strip() if name and name.strip() else template.name or Path(iso_name).stem)
     vm_name = f"{leaf}.qcow2"
     files = dict(template.floppy_files)
     files.update(template.cd_files)
@@ -299,7 +329,7 @@ def _title(filename: str, template: PackerTemplate | None) -> str:
 
 
 def _is_windows(template: PackerTemplate) -> bool:
-    return "windows" in template.id.lower() or template.communicator == "winrm"
+    return template.is_windows
 
 
 def _os_kind(filename: str, template: PackerTemplate | None) -> str:

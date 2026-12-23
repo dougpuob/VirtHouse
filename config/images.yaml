@@ -1,24 +1,53 @@
 builds:
-- name: ubuntu2404-q35-test-07
-  status: cancelled
-- name: ubuntu2404-test-08
-  status: failed
-- name: ubuntu2404-test-09
-  status: cancelled
-- name: ubuntu2404-test-10
-  status: cancelled
-- name: ubuntu2404-test-11
-  status: cancelled
-- name: ubuntu2404-test-12
-  status: cancelled
-- name: ubuntu2404-test-13
-  status: cancelled
-- name: ubuntu2404-test-14
+- name: windows-q35
   status: done
+- name: windows-11-test
+  status: done
+  template_id: windows-11
+- name: ubuntu2404-q35
+  status: done
+- name: windows-q35-2
+  status: cancelled
+  template_id: windows-11
+- name: win11-verified
+  status: cancelled
+  template_id: windows-11
+- name: win11-tools
+  status: failed
+  template_id: windows-11
+- name: win11-tools-r2
+  status: failed
+  template_id: windows-11
+- name: win11-tools-r3
+  status: failed
+  template_id: windows-11
+- name: win11-tools-r4
+  status: failed
+  template_id: windows-11
+- name: win11-tools-r5
+  status: failed
+  template_id: windows-11
+- name: win11-tools-r6
+  status: failed
+  template_id: windows-11
+- name: win11-tools-r7
+  status: failed
+  template_id: windows-11
+- name: win11-tools-r8
+  status: done
+  template_id: windows-11
 images:
+- name: windows-q35
+  file: windows-q35.qcow2
+  status: usable
+- name: windows-11-test
+  file: windows-11-test.qcow2
+  status: usable
+  template_id: windows-11
 - name: ubuntu2404-q35
   file: ubuntu2404-q35.qcow2
   status: usable
-- name: ubuntu2404-test-14
-  file: ubuntu2404-test-14.qcow2
+- name: win11-tools-r8
+  file: win11-tools-r8.qcow2
   status: usable
+  template_id: windows-11

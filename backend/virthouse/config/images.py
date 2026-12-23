@@ -17,6 +17,7 @@ class BuildRecord(BaseModel):
 
     name: str
     status: str
+    template_id: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class UsableImage(BaseModel):
@@ -25,6 +26,7 @@ class UsableImage(BaseModel):
     name: str
     file: str
     status: str
+    template_id: str = ""
     bytes: int | None = None
     modified_at: str | None = None
 
@@ -51,9 +53,9 @@ def save_images(catalog: ImageCatalog, path: str | Path | None = None) -> Path:
     catalog_path = Path(path).expanduser().resolve() if path is not None else DEFAULT_IMAGES_PATH.resolve()
     catalog_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "builds": [{"name": item.name, "status": item.status} for item in catalog.builds],
+        "builds": [item.model_dump(exclude_defaults=True) for item in catalog.builds],
         "images": [
-            {"name": item.name, "file": item.file, "status": item.status}
+            item.model_dump(exclude={"bytes", "modified_at"}, exclude_defaults=True)
             for item in catalog.images
         ],
     }
@@ -62,13 +64,13 @@ def save_images(catalog: ImageCatalog, path: str | Path | None = None) -> Path:
     return catalog_path
 
 
-def upsert_build(catalog: ImageCatalog, name: str, status: str) -> ImageCatalog:
+def upsert_build(catalog: ImageCatalog, name: str, status: str, template_id: str = "") -> ImageCatalog:
     """Insert or replace one build row by name."""
     leaf = str(name).strip()
     if not leaf:
         raise ValueError("build name is required")
     builds = [item for item in catalog.builds if item.name != leaf]
-    builds.append(BuildRecord(name=leaf, status=status))
+    builds.append(BuildRecord(name=leaf, status=status, template_id=template_id))
     return ImageCatalog(builds=builds, images=list(catalog.images))
 
 
@@ -79,14 +81,14 @@ def remove_build(catalog: ImageCatalog, name: str) -> ImageCatalog:
     return ImageCatalog(builds=builds, images=list(catalog.images))
 
 
-def upsert_image(catalog: ImageCatalog, name: str, file: str, status: str) -> ImageCatalog:
+def upsert_image(catalog: ImageCatalog, name: str, file: str, status: str, template_id: str = "") -> ImageCatalog:
     """Insert or replace one usable-image row by name."""
     leaf = str(name).strip()
     disk = str(file).strip()
     if not leaf or not disk:
         raise ValueError("image name and file are required")
     images = [item for item in catalog.images if item.name != leaf]
-    images.append(UsableImage(name=leaf, file=disk, status=status))
+    images.append(UsableImage(name=leaf, file=disk, status=status, template_id=template_id))
     return ImageCatalog(builds=list(catalog.builds), images=images)
 
 

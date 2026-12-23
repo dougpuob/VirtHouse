@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Card,
-  Checkbox,
   Collapse,
   Empty,
   Input,
@@ -54,23 +53,39 @@ function runDurationText(run) {
   return formatDuration(ms);
 }
 
+function matchingIso(isos, options, template) {
+  const exact = isos.find(item => item.recipe_id === template);
+  if (exact) return exact;
+  const target = options.find(item => item.id === template);
+  if (!target) return null;
+  const compatible = isos.filter(iso => options.some(item => item.id === iso.recipe_id && item.os === target.os));
+  return compatible.length === 1 ? compatible[0] : null;
+}
+
 function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onOpenReady }) {
   const [isoName, setIsoName] = useState("");
   const [osId, setOsId] = useState("");
   const [osTouched, setOsTouched] = useState(false);
   const [imageName, setImageName] = useState("");
-  const [overwrite, setOverwrite] = useState(false);
   const [seedBanner, setSeedBanner] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [starting, setStarting] = useState(false);
   const [note, setNote] = useState("");
   const seeded = useRef(false);
+  const fromTemplate = useRef(false);
 
   useEffect(() => {
-    if (!seed) return;
+    if (!seed || !options.length || !isos.length) return;
     seeded.current = true;
-    if (seed.iso && isos.some((item) => item.name === seed.iso)) {
-      setIsoName(seed.iso);
+    fromTemplate.current = Boolean(seed.template && !seed.iso);
+    const source = isos.find(item => item.name === seed.iso);
+    const detected = options.find(item => item.id === source?.recipe_id);
+    const requested = options.find(item => item.id === seed.template);
+    if (seed.template && (!source || (detected && requested && detected.os !== requested.os))) {
+      fromTemplate.current = true;
+      setIsoName(matchingIso(isos, options, seed.template)?.name || "");
+    } else if (source) {
+      setIsoName(source.name);
       setOsTouched(Boolean(seed.template));
     }
     if (seed.template) {
@@ -81,11 +96,10 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
       setImageName(seed.name);
       setAdvancedOpen(true);
     }
-    setOverwrite(Boolean(seed.overwrite));
     if (seed.reason === "retry") {
       setSeedBanner("Pre-filled from failed install \"" + (seed.name || "previous") + "\". Adjust options if needed and click Start Install.");
     } else if (seed.reason === "rebuild") {
-      setSeedBanner("Rebuilding \"" + (seed.name || "image") + "\". Any previous work directory with this name will be replaced.");
+      setSeedBanner("Rebuilding \"" + (seed.name || "image") + "\". A fresh work directory will be used.");
     } else if (seed.iso) {
       setSeedBanner("Pre-filled from ISO library: " + seed.iso);
     } else {
@@ -93,18 +107,18 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
     }
     setNote("");
     onSeedConsumed?.();
-  }, [seed, isos]);
+  }, [seed, isos, options]);
 
   useEffect(() => {
-    if (isoName && isos.some((item) => item.name === isoName)) return;
-    if (seeded.current && isoName) return;
+    if (seed || (isoName && isos.some((item) => item.name === isoName))) return;
+    if (fromTemplate.current || (seeded.current && isoName)) return;
     if (isos.length) setIsoName(isos[0].name);
-  }, [isos, isoName]);
+  }, [isos, isoName, seed]);
 
   const iso = isos.find((item) => item.name === isoName) || null;
 
   useEffect(() => {
-    if (osTouched) return;
+    if (osTouched || seed?.template) return;
     setOsId(iso && iso.recipe_id ? iso.recipe_id : "");
   }, [iso && iso.name, iso && iso.recipe_id, osTouched]);
 
@@ -112,9 +126,10 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
   const installing = runs.some((item) => item.status === "running");
   const needsDrivers = Boolean(os && os.needs_virtio_win && !os.virtio_win_available);
   const detected = iso && iso.recipe_id ? options.find((item) => item.id === iso.recipe_id) : null;
+  const mismatch = detected && os && detected.os !== os.os;
 
   async function startInstall() {
-    if (!iso || !os || installing || starting) return;
+    if (!iso || !os || mismatch || needsDrivers || installing || starting) return;
     setStarting(true);
     setNote("");
     try {
@@ -125,7 +140,6 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
           iso: iso.name,
           template: os.id,
           name: imageName.trim(),
-          overwrite,
         }),
       });
       const body = await response.json().catch(() => ({}));
@@ -134,9 +148,8 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
         return;
       }
       setImageName("");
-      setOverwrite(false);
       setSeedBanner("");
-      onStarted(body.id);
+      onStarted(body);
     } catch (_err) {
       setNote("The install could not be started.");
     } finally {
@@ -145,7 +158,7 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
   }
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, maxWidth: 920 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, width: "100%" }}>
       {seedBanner ? (
         <Alert
           type="info"
@@ -173,7 +186,7 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
                   }}
                   onClick={() => {
                     setIsoName(item.name);
-                    setOsTouched(false);
+                    if (!fromTemplate.current) setOsTouched(false);
                     setNote("");
                   }}
                 >
@@ -193,11 +206,16 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
         )}
       </Card>
 
-      <Card size="small" title={<span><Tag color="orange">2</Tag>Select the operating system</span>}>
+      <Card size="small" title={<span><Tag color="orange">2</Tag>Select the Packer template</span>}>
         <Radio.Group
           value={osId || undefined}
           onChange={(event) => {
             setOsId(event.target.value);
+            const next = options.find(item => item.id === event.target.value);
+            if (!iso || (detected && detected.os !== next?.os)) {
+              fromTemplate.current = true;
+              setIsoName(matchingIso(isos, options, event.target.value)?.name || "");
+            }
             setOsTouched(true);
             setNote("");
           }}
@@ -214,6 +232,8 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
             </Radio.Button>
           ))}
         </Radio.Group>
+        {mismatch && <Alert type="error" message={`Selected ISO is ${detected.os}. Choose a ${os.os} ISO for this template.`} />}
+        {!iso && os && <Alert type="info" message={`Choose a ${os.os} ISO for this template.`} />}
         {iso && !os ? (
           <Alert type="info" showIcon style={{ marginTop: 12 }} message="Choose which operating system this ISO installs." />
         ) : null}
@@ -254,9 +274,6 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
                   Optional. Leave blank to use the default name ({os ? os.default_name : "auto"}).
                 </Paragraph>
               </div>
-              <Checkbox checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)}>
-                Replace existing work directory if this image name was built before
-              </Checkbox>
             </Space>
           ),
         }]}
@@ -270,7 +287,7 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
           size="large"
           icon={<PlusOutlined />}
           loading={starting}
-          disabled={!iso || !os || installing || needsDrivers}
+          disabled={!iso || !os || !!mismatch || installing || needsDrivers}
           onClick={startInstall}
         >
           Start Install
@@ -284,54 +301,24 @@ function InstallForm({ isos, options, runs, seed, onSeedConsumed, onStarted, onO
 
       <Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12 }}>
         Finished images move automatically to{" "}
-        <Button type="link" size="small" style={{ padding: 0 }} onClick={onOpenReady}>Ready</Button>.
-        Failed or cancelled installs are kept in Failure so you can inspect screenshots and retry.
+        <Button type="link" size="small" style={{ padding: 0 }} onClick={onOpenReady}>VM Images</Button>.
+        Failed or cancelled installs are kept in Failed &amp; cancelled so you can inspect screenshots and retry.
       </Paragraph>
     </div>
   );
 }
 
-function InstallingView({ isos, options, runs, seed, onSeedConsumed, onRefresh, onOpenReady }) {
-  const activeRun = runs.find((item) => item.status === "running") || null;
-
+function InstallingView({runs, onTask, ...formProps}) {
+  const active = runs.find(run => run.status === "running");
   return (
     <div>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
-        <div>
-          <Space align="center" size={8}>
-            <Title level={4} style={{ margin: 0 }}>Installing</Title>
-            {activeRun ? <Tag color="processing">1 active</Tag> : null}
-          </Space>
-          <Paragraph type="secondary" style={{ margin: "2px 0 0" }}>
-            {activeRun
-              ? "Watch the live OS install screen below. Finished images move automatically to Ready."
-              : "Start a new unattended OS install to create a reusable base image."}
-          </Paragraph>
-        </div>
-        {activeRun ? (
-          <Tooltip title="Wait for the current install to finish or cancel it first">
-            <Button icon={<PlusOutlined />} disabled>New Install</Button>
-          </Tooltip>
-        ) : null}
-      </div>
-
-      {activeRun ? (
-        <PackRun
-          run={activeRun}
-          onRefresh={onRefresh}
-          onOpenImages={onOpenReady}
-        />
-      ) : (
-        <InstallForm
-          isos={isos}
-          options={options}
-          runs={runs}
-          seed={seed}
-          onSeedConsumed={onSeedConsumed}
-          onStarted={() => onRefresh()}
-          onOpenReady={onOpenReady}
-        />
+      <Title level={4} style={{ marginTop: 0 }}>Workbench</Title>
+      {active && (
+        <Alert type="info" showIcon style={{marginBottom:16}}
+          message={active.name+" is running. You can prepare another install here and start it when this task finishes."}
+          action={<Button onClick={()=>onTask(active)}>View task</Button>} />
       )}
+      <InstallForm {...formProps} runs={runs}/>
     </div>
   );
 }
@@ -621,14 +608,14 @@ function FailureView({ runs, catalog, options, isos, onRetry, onRefresh, onOpenI
       const matchIso = isos.find((x) => x.recipe_id === template);
       if (matchIso) iso = matchIso.name;
     }
-    onRetry({ name: item.name, iso, template, overwrite: true, reason: "retry" });
+    onRetry({ name: item.name+"-retry", iso, template, reason: "retry" });
   }
 
   return (
     <div>
       <div style={{ marginBottom: 16 }}>
         <Space align="center" size={8}>
-          <Title level={4} style={{ margin: 0 }}>Failure</Title>
+          <Title level={4} style={{ margin: 0 }}>Failed &amp; cancelled</Title>
           {items.length ? <Tag color="error">{items.length}</Tag> : null}
         </Space>
         <Paragraph type="secondary" style={{ margin: "2px 0 0" }}>
@@ -758,6 +745,8 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
         return;
       }
       setLaunchTarget(null);
+    } catch (error) {
+      setLaunchError(error.message);
     } finally {
       setLaunching(false);
     }
@@ -783,7 +772,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
 
   function handleRebuild(img) {
     const matchedRun = runs.find((r) => r.name === img.name) || null;
-    let template = matchedRun ? matchedRun.template : "";
+    let template = img.template_id || matchedRun?.template || "";
     let iso = matchedRun ? matchedRun.iso : "";
     if (!template) {
       const matchOpt = options.find((o) => o.default_name === img.name);
@@ -793,7 +782,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
       const matchIso = isos.find((x) => x.recipe_id === template);
       if (matchIso) iso = matchIso.name;
     }
-    onRebuild({ name: img.name, iso, template, overwrite: true, reason: "rebuild" });
+    onRebuild({ name: img.name+"-rebuild", iso, template, reason: "rebuild" });
   }
 
   return (
@@ -801,7 +790,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
         <div>
           <Space align="center" size={8}>
-            <Title level={4} style={{ margin: 0 }}>Ready</Title>
+            <Title level={4} style={{ margin: 0 }}>VM Images</Title>
             {images.length ? <Tag color="success">{images.length}</Tag> : null}
           </Space>
           <Paragraph type="secondary" style={{ margin: "2px 0 0" }}>
@@ -874,7 +863,7 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
                       icon={<PlayCircleOutlined />}
                       onClick={() => openLaunchModal(img)}
                     >
-                      Launch VM
+                      Launch RVM
                     </Button>
                     <Button
                       size="small"
@@ -926,13 +915,14 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
 
       <Modal
         open={Boolean(launchTarget)}
-        title={launchTarget ? "Launch VM from " + launchTarget.name : "Launch VM"}
-        okText="Launch VM"
+        title={launchTarget ? "Launch RVM from " + launchTarget.name : "Launch RVM"}
+        okText="Launch RVM"
         confirmLoading={launching}
         onOk={confirmLaunch}
         onCancel={() => !launching && setLaunchTarget(null)}
       >
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          <Alert type="warning" showIcon message="Temporary disk. Destroy and Reset to base discard all guest writes." />
           {launchError ? <Alert type="error" showIcon message={launchError} /> : null}
           <div>
             <Text>Base image</Text>
@@ -991,6 +981,8 @@ function ReadyView({ catalog, runs, vms, host, options, isos, onLaunchVm, onRebu
 }
 
 export default function Builder({
+  onStarted,
+  onTask,
   section,
   catalog,
   shelf,
@@ -1063,7 +1055,8 @@ export default function Builder({
       runs={runs}
       seed={seed}
       onSeedConsumed={onSeedConsumed}
-      onRefresh={onRefresh}
+      onStarted={onStarted}
+      onTask={onTask}
       onOpenReady={() => onOpen?.("builder-ready")}
     />
   );

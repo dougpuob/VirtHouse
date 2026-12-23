@@ -139,6 +139,29 @@ exit 0
     assert latest is not None and latest.is_file()
 
 
+async def test_failed_stage_logs_survive_memory_limit(tmp_path: Path) -> None:
+    import json
+
+    script = tmp_path / 'fake-packer'
+    _script(script, '''#!/bin/sh
+if [ "$1" = init ]; then exit 0; fi
+echo 'VH_STAGE 02-msi START'
+seq 1 550
+echo 'VH_STAGE 02-msi FAILED: timeout'
+exit 1
+''')
+    runner = BuildRunner(packer=str(script))
+    view = await runner.start(name='demo', hcl=SAMPLE, work=tmp_path)
+    deadline = time.monotonic() + 5
+    while runner.get(view.id).status == 'running' and time.monotonic() < deadline:
+        await _asleep()
+    folder = tmp_path / '.runs' / view.id
+    assert '02-msi START' in (folder / 'packer.log').read_text()
+    assert 'FAILED: timeout' in (folder / 'logs/02-msi.log').read_text()
+    result = json.loads((folder / 'result.json').read_text())
+    assert result['exit_code'] == 1 and result['stages'][0]['status'] == 'FAILED'
+
+
 async def test_cancel_stops_the_pack(tmp_path: Path) -> None:
     script = tmp_path / "fake-packer"
     _script(

@@ -156,3 +156,26 @@ def test_screen_input_is_forwarded() -> None:
         {"op": "button", "button": 1, "down": True},
         {"op": "nope"},
     ]
+
+
+def test_xorg_requires_vnc_for_frames_and_input(monkeypatch) -> None:
+    from virthouse.host import xorg
+
+    monkeypatch.setattr(xorg, "session", lambda: {"DISPLAY": ":183"})
+    with TestClient(create_app(config=_config())) as client:
+        url = "/api/v1/resources/screen"
+        assert client.get(url).json() == {"transport": "x11vnc"}
+        assert client.post(url + "/input", json={}).status_code == 403
+
+
+def test_xorg_rejects_plain_remote_connection(monkeypatch) -> None:
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+    from virthouse.host import xorg
+
+    monkeypatch.setattr(xorg, "session", lambda: {"DISPLAY": ":183"})
+    with TestClient(create_app(config=_config())) as client:
+        with pytest.raises(WebSocketDisconnect) as error:
+            with client.websocket_connect("/api/v1/resources/vnc"):
+                pass
+        assert error.value.code == 1008

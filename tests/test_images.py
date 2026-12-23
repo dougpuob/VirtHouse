@@ -33,20 +33,27 @@ class _Manager:
         raise VmNotFound(f"vm not found: {vm_id}")
 
 
-def test_images_catalog_is_not_system_yaml() -> None:
+def _sample_catalog(tmp_path: Path) -> Path:
+    # Production images.yaml changes with each build and is never a test fixture.
+    fixture = tmp_path / "images.yaml"
+    save_images(ImageCatalog(images=[dict(name="ubuntu2404-q35", file="ubuntu2404-q35.qcow2", status="usable")]), fixture)
+    return fixture
+
+
+def test_images_catalog_is_not_system_yaml(tmp_path: Path) -> None:
     assert DEFAULT_IMAGES_PATH == REPO_ROOT / "config" / "images.yaml"
-    catalog = load_images()
+    catalog = load_images(_sample_catalog(tmp_path))
     assert catalog.builds == []
     assert catalog.images[0].name == "ubuntu2404-q35"
     assert catalog.images[0].file == "ubuntu2404-q35.qcow2"
     assert catalog.images[0].status == "usable"
     served = json.loads((REPO_ROOT / "frontend" / "images.json").read_text(encoding="utf-8"))
-    assert served == catalog.model_dump()
+    assert ImageCatalog.model_validate(served) == catalog
 
 
-def test_images_endpoint_leaves_system_config_alone() -> None:
+def test_images_endpoint_leaves_system_config_alone(tmp_path: Path) -> None:
     cfg = load_config(REPO_ROOT / "config" / "system.yaml")
-    app = create_app(config=cfg)
+    app = create_app(config=cfg, images_path=_sample_catalog(tmp_path))
     with TestClient(app) as client:
         images = client.get("/api/v1/images")
         config = client.get("/api/v1/config")

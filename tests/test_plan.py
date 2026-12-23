@@ -129,6 +129,32 @@ def test_plan_windows_attaches_virtio_and_autounattend(tmp_path: Path) -> None:
     assert ["-device", "ide-hd,drive=satahd,bus=ide.3"] in planned.extra_qemuargs
 
 
+@pytest.mark.parametrize('template', ['windows-11', 'windows-11-dev'])
+def test_windows_tools_and_wrong_iso_guard(tmp_path: Path, template: str) -> None:
+    cfg = _config(tmp_path)
+    wrong = _iso(tmp_path, 'ubuntu-24.04-desktop-amd64.iso')
+    with pytest.raises(BuildError, match='compatible ISO'):
+        plan_from_iso(wrong.name, cfg, template=template)
+    assert not wrong.with_suffix('.iso.sha256').exists()
+    _iso(tmp_path, 'virtio-win.iso')
+    win = _iso(tmp_path, 'windows11_x64.iso')
+    plan = plan_from_iso(win.name, cfg, template=template)
+    assert plan.iso == win.name and plan.template_id == template
+    assert 'net_device        = "e1000e"' in plan.hcl
+    assert not any('netdev=user.0' in arg for _, arg in plan.extra_qemuargs)
+    assert any('org.qemu.guest_agent.0' in arg for _, arg in plan.extra_qemuargs)
+    drivers, packages, after = plan.hcl.split('provisioner "windows-restart"')
+    before = drivers + packages
+    assert 'timeout = "3m"' in drivers and 'WaitForExit' in drivers
+    assert '05-winget' in drivers and '07-check-virtio' in packages and '15-verify' in after
+    assert '$staged -notcontains $inf.Name' in before
+    assert 'pnputil.exe /add-driver $inf.FullName /install' not in before
+    for tool in ('virtio-win-gt-x64.msi', 'qemu-ga-x86_64.msi', 'pnputil.exe', 'WinFsp.WinFsp',
+                 'Git.Git', 'Python.Python.3.15', 'astral-sh.uv', 'Microsoft.PowerShell', 'Microsoft.OpenSSH.Preview'):
+        assert tool in before
+    assert 'Get-WindowsDriver' in after and 'QEMU-GA' in after and 'verification.log' in after
+
+
 def test_plan_unknown_iso_is_rejected(tmp_path: Path) -> None:
     _iso(tmp_path, "mystery.iso", b"nope")
     with pytest.raises(BuildError, match="Choose the operating system yourself"):
@@ -171,7 +197,8 @@ def test_os_options_report_windows_driver_status(tmp_path: Path) -> None:
     app = create_app(config=cfg)
     with TestClient(app) as client:
         options = {item["id"]: item for item in client.get("/api/v1/isos/os-options").json()}
-        assert set(options) == {"ubuntu-24.04-desktop", "ubuntu-24.04-server", "windows-11"}
+        assert set(options) == {"ubuntu-24.04-desktop", "ubuntu-24.04-server", "windows-11", "windows-11-dev"}
+        assert options["windows-11-dev"]["needs_virtio_win"] is True
         assert options["windows-11"]["needs_virtio_win"] is True
         assert options["windows-11"]["virtio_win_available"] is False
         assert options["ubuntu-24.04-desktop"]["needs_virtio_win"] is False

@@ -44,5 +44,5 @@ class BuildRequest(BaseModel):
     )
     overwrite: bool = Field(
         default=False,
-        description="Remove any existing work output directory for this image name before starting.",
+        description="Legacy flag. Existing work directories cannot be overwritten.",
     )

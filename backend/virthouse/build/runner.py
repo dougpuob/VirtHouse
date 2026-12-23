@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import time
@@ -94,6 +95,7 @@ class _Run:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     history: object | None = None
     on_status: StatusHook | None = None
+    stages: list[dict] = field(default_factory=list)
 
 
 class BuildRunner:
@@ -180,15 +182,13 @@ class BuildRunner:
         self._binary = self._resolve_packer()
         output = work / leaf
         if overwrite and output.exists():
-            if output.is_dir():
-                shutil.rmtree(output, ignore_errors=True)
-            else:
-                output.unlink(missing_ok=True)
+            raise BuildError("Overwriting an existing build is disabled. Choose another name.")
         if output.exists() and (not output.is_dir() or any(output.iterdir())):
             raise BuildError(f"Packer will not write into {output} because it is not empty.")
         run_id = uuid.uuid4().hex
         directory = work / ".runs" / run_id
         directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        (directory / 'logs').mkdir()
         (directory / "shots").mkdir()
         for filename, body in (files or {}).items():
             leaf_name = Path(filename).name
@@ -200,6 +200,13 @@ class BuildRunner:
         vnc_port = free_vnc_port()
         written = instrument_hcl(hcl, qmp_socket, vnc_port, extra_qemuargs)
         hcl_path.write_text(written, encoding="utf-8")
+        for block in re.findall(r'provisioner "powershell" \{\s+timeout = "\d+m"\s+inline = \[\n(.*?)\n    \]', written, re.S):
+            stage = re.search(r"\$stage = '([a-zA-Z0-9_-]+)'", block)
+            if stage:
+                scripts = directory / 'provisioning'
+                scripts.mkdir(exist_ok=True)
+                script = '\n'.join(json.loads(line.strip().rstrip(',')) for line in block.splitlines())
+                (scripts / (stage[1] + '.ps1')).write_text(script + '\n', encoding='utf-8')
         # #region agent log
         _agent_log(
             "D",
@@ -279,6 +286,7 @@ class BuildRunner:
         await asyncio.gather(*pending, return_exceptions=True)
 
     async def _follow(self, run: _Run) -> None:
+        exit_code = None
         try:
             if run.cancel:
                 run.status = "cancelled"
@@ -347,6 +355,16 @@ class BuildRunner:
                 run.status = "failed"
                 run.error = run.error or "Packer stopped."
             run.finished_at = datetime.now(timezone.utc).isoformat()
+            if run.stages and 'finished_at' not in run.stages[-1]:
+                run.stages[-1].update(finished_at=run.finished_at, status=run.status)
+            try:
+                (run.directory / 'result.json').write_text(json.dumps({
+                    'name': run.name, 'status': run.status, 'exit_code': exit_code,
+                    'started_at': run.started_at, 'finished_at': run.finished_at,
+                    'error': run.error, 'stages': run.stages,
+                }, indent=2), encoding='utf-8')
+            except OSError:
+                logger.exception('Cannot save build result for %s', run.name)
             self._finish_note(run)
             self._record_status(run)
 
@@ -369,26 +387,20 @@ class BuildRunner:
 
     async def _pump(self, run: _Run) -> int:
         assert run.proc is not None and run.proc.stdout is not None
+        capture = asyncio.create_task(self._capture_loop(run))
+        try:
+            while line := await run.proc.stdout.readline():
+                self._append(run, line.decode(errors='replace'))
+            return await run.proc.wait()
+        finally:
+            capture.cancel()
+            await asyncio.gather(capture, return_exceptions=True)
+
+    async def _capture_loop(self, run: _Run) -> None:
         while True:
-            try:
-                line = await asyncio.wait_for(run.proc.stdout.readline(), self.interval)
-            except asyncio.TimeoutError:
-                if run.qmp_socket.exists():
-                    await self._grab(run)
-                if run.proc.returncode is not None:
-                    break
-                continue
-            if not line:
-                break
-            self._append(run, line.decode(errors="replace"))
             if run.qmp_socket.exists():
                 await self._grab(run)
-        rest = await run.proc.stdout.read()
-        if rest:
-            self._append(run, rest.decode(errors="replace"))
-        if run.qmp_socket.exists():
-            await self._grab(run)
-        return await run.proc.wait()
+            await asyncio.sleep(self.interval)
 
     async def _grab(self, run: _Run) -> None:
         tmp = run.directory / "frame.png"
@@ -427,6 +439,22 @@ class BuildRunner:
             if not cleaned:
                 continue
             run.log.append(cleaned)
+            now = datetime.now(timezone.utc).isoformat()
+            marker = re.search(r'VH_STAGE ([a-zA-Z0-9_-]+) (START|OK|FAILED)\b', cleaned)
+            if marker and marker[2] == 'START':
+                run.stages.append({'name': marker[1], 'started_at': now})
+            paths = [run.directory / 'packer.log']
+            if run.stages and 'finished_at' not in run.stages[-1]:
+                stage = run.stages[-1]
+                paths.append(run.directory / 'logs' / (stage['name'] + '.log'))
+                if marker and marker[1] == stage['name'] and marker[2] != 'START':
+                    stage.update(status=marker[2], finished_at=now, exit_code=0 if marker[2] == 'OK' else 1)
+            for path in paths:
+                try:
+                    with path.open('a', encoding='utf-8') as log:
+                        log.write(f'{now} {cleaned}\n')
+                except OSError:
+                    logger.exception('Cannot save Packer log for %s', run.name)
             label = step_label(cleaned)
             if label:
                 run.label = label

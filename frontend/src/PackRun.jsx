@@ -123,7 +123,7 @@ export function CopyButton({ text, label = "Copy log" }) {
 }
 
 function Screen({ run, live }) {
-  if (run.vnc_port) {
+  if (live && run.vnc_port) {
     return (
       <iframe
         title="Install screen"
@@ -150,7 +150,7 @@ function Screen({ run, live }) {
   );
 }
 
-export default function PackRun({ run, onRefresh, onOpenImages }) {
+export default function PackRun({ run, onRefresh, onOpenImages, onOpenFailures }) {
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
   const [selectedShotId, setSelectedShotId] = useState(null);
@@ -242,7 +242,7 @@ export default function PackRun({ run, onRefresh, onOpenImages }) {
           {live ? (
             <Tag color="processing">Installing</Tag>
           ) : run.status === "done" ? (
-            <Tag color="success">Ready</Tag>
+            <Tag color="success">Done</Tag>
           ) : run.status === "cancelled" ? (
             <Tag>Cancelled</Tag>
           ) : (
@@ -262,7 +262,7 @@ export default function PackRun({ run, onRefresh, onOpenImages }) {
         {live ? (
           <Popconfirm
             title="Cancel this install?"
-            description="Packer and the install VM will stop immediately and move to Failure."
+            description="Packer and the install VM will stop immediately and appear under Failed & cancelled."
             okText="Cancel install"
             cancelText="Keep running"
             okButtonProps={{ danger: true }}
@@ -276,13 +276,18 @@ export default function PackRun({ run, onRefresh, onOpenImages }) {
       </div>
 
       {note ? <Alert type="error" showIcon style={{ marginBottom: 12 }} message={note} /> : null}
+      {(run.status === "failed" || run.status === "cancelled") && (
+        <Alert style={{marginBottom:12}} type={run.status==="failed"?"error":"warning"}
+          message={run.error || (run.status==="failed"?"Install failed":"Install cancelled")}
+          action={onOpenFailures && <Button onClick={onOpenFailures}>Review & retry</Button>}/>
+      )}
       {run.status === "done" ? (
         <Alert
           type="success"
           showIcon
           style={{ marginBottom: 12 }}
-          message="Install finished. The image is saved and ready to use."
-          action={onOpenImages ? <Button size="small" type="primary" onClick={onOpenImages}>View in Ready</Button> : null}
+          message="Packer finished. Check VM Images for the saved image."
+          action={onOpenImages ? <Button size="small" type="primary" onClick={onOpenImages}>View VM Images</Button> : null}
         />
       ) : null}
 
@@ -316,10 +321,11 @@ export default function PackRun({ run, onRefresh, onOpenImages }) {
       </div>
 
       <Collapse
+        defaultActiveKey={["log"]}
         items={[
           {
             key: "log",
-            label: "Live Packer log (" + log.length + " lines)",
+            label: (live ? "Live Packer log (" : "Packer log (") + log.length + " lines)",
             extra: (
               <Space size={8} onClick={(e) => e.stopPropagation()}>
                 <Tooltip title="Automatically scroll to newest log output">

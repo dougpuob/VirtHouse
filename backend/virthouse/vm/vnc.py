@@ -24,6 +24,10 @@ async def proxy_vnc(websocket: WebSocket, host: str, port: int) -> None:
         await websocket.close(code=1011)
         return
 
+    await bridge_vnc(websocket, reader, writer, host, port)
+
+
+async def bridge_vnc(websocket, reader, writer, host, port) -> None:
     logger.info("VNC proxy connected to %s:%s", host, port)
     async def vnc_to_browser() -> None:
         try:

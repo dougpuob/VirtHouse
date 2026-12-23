@@ -1,10 +1,30 @@
 """QMP snapshot shaping and the host resource page."""
 
+import asyncio
+import json
+
+import pytest
 from fastapi.testclient import TestClient
 
 from virthouse.config.loader import load_config
 from virthouse.main import create_app
-from virthouse.vm.qmp import assemble_snapshot, parse_console_line
+from virthouse.vm.qmp import assemble_snapshot, guest_agent_up, parse_console_line
+
+
+@pytest.mark.asyncio
+async def test_guest_ping_without_qmp_greeting(tmp_path):
+    socket = tmp_path / 'qga.sock'
+
+    async def respond(reader, writer):
+        try:
+            if json.loads(await reader.readline()) == {'execute': 'guest-ping'}:
+                writer.write(b'{"return":{}}\n')
+                await writer.drain()
+        finally:
+            writer.close()
+
+    async with await asyncio.start_unix_server(respond, path=socket):
+        assert await guest_agent_up(socket)
 
 REPO_ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
 

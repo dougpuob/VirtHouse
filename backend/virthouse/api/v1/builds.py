@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import time
 from pathlib import Path
 
@@ -12,7 +11,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from virthouse.api.deps import ConfigDep
-from virthouse.api.v1.images import ImageError, find_qcow2
+from virthouse.api.v1.images import ImageError, find_qcow2, publish_copy
 from virthouse.build.errors import BuildError
 from virthouse.build.models import BuildRequest, BuildView
 from virthouse.build.plan import plan_from_iso
@@ -29,14 +28,14 @@ def _runner(request: Request) -> BuildRunner:
     return request.app.state.builds
 
 
-def _catalog_status_hook(request: Request):
+def _catalog_status_hook(request: Request, template_id: str = ""):
     app = request.app
 
     def record(name: str, status: str) -> None:
-        catalog = upsert_build(app.state.images, name, status)
+        catalog = upsert_build(app.state.images, name, status, template_id)
         if status == "done":
             try:
-                catalog = _promote_finished(app, name)
+                catalog = _promote_finished(app, name, template_id)
                 # #region agent log
                 try:
                     with Path("/home/dougpuob/workspace/virthouse/virthouse.git/.cursor/debug-96c5a3.log").open("a", encoding="utf-8") as handle:
@@ -74,7 +73,7 @@ def _catalog_status_hook(request: Request):
     return record
 
 
-def _promote_finished(app, name: str):
+def _promote_finished(app, name: str, template_id: str = ""):
     config = app.state.config
     work_dir = Path(config.paths.work).expanduser().resolve() / name
     source = find_qcow2(work_dir)
@@ -84,9 +83,9 @@ def _promote_finished(app, name: str):
     target = (bases / disk_name).resolve()
     if target.parent != bases:
         raise ImageError("promoted file must stay inside the bases directory.")
-    shutil.copy2(source, target)
-    catalog = upsert_image(app.state.images, name, disk_name, "usable")
-    return upsert_build(catalog, name, "done")
+    publish_copy(source, bases / disk_name, name, app.state.images)
+    catalog = upsert_image(app.state.images, name, disk_name, "usable", template_id)
+    return upsert_build(catalog, name, "done", template_id)
 
 
 @router.get("", response_model=list[BuildView])
@@ -134,12 +133,14 @@ async def start_build(body: BuildRequest, request: Request, config: ConfigDep) -
         # #endregion
     elif not name.strip() or not hcl.strip():
         raise BuildError("Choose an ISO to install.")
+    if any(img.name == name or img.file == f"{name}.qcow2" for img in request.app.state.images.images):
+        raise BuildError("Image already exists. Choose a new build name.")
     return await _runner(request).start(
         name=name,
         hcl=hcl,
         work=Path(config.paths.work),
         history=request.app.state.history,
-        on_status=_catalog_status_hook(request),
+        on_status=_catalog_status_hook(request, template_id),
         files=files,
         extra_qemuargs=extra_qemuargs,
         iso=body.iso.strip(),
