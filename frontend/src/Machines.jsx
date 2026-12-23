@@ -261,10 +261,12 @@ function SshList({ vm }) {
         items={tabs.map((tab) => ({ key: String(tab.id), label: tab.title, closable: false }))}
       />
       {!running ? <Alert type="warning" showIcon message={`${vm.name} is ${vm.status}. There is no guest to connect to.`} /> : null}
-      {running && !vm.guest_ip ? <Alert type="warning" showIcon message="This VM has no guest address yet." /> : null}
-      {running && vm.guest_ip ? <Alert type="info" showIcon message={`Cannot open SSH to ${vm.guest_ip}:22.`} /> : null}
-      <Facts items={[["Guest", vm.guest_ip], ["Status", vm.status], ["Network", vm.subnet ? "user-mode NAT, no host port" : "—"]]} />
-      <Paragraph type="secondary">A new guest has no SSH server, and this host cannot reach the guest address. User-mode networking does not publish a port on the host. Screen view is the display QEMU already provides.</Paragraph>
+      {running && !vm.ssh_port ? <Alert type="warning" showIcon message="No SSH port assigned. Restart the VM to enable forwarding." /> : null}
+      {running && vm.ssh_port ? (
+        <Alert type="info" showIcon message="Run on the VirtHouse host once the guest SSH server starts:"
+          description={<Text code copyable>{`ssh -p ${vm.ssh_port} virthouse@127.0.0.1`}</Text>} />
+      ) : null}
+      <Facts items={[["Guest", vm.guest_ip], ["Status", vm.status], ["Network", vm.subnet ? "Internal DHCP, user-mode NAT" : "—"]]} />
     </Space>
   );
 }

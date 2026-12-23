@@ -251,6 +251,7 @@ class VmManager:
         record.pid = None
         try:
             record.vnc_port = self._next_vnc_port()
+            record.ssh_port = self._next_ssh_port()
             await self._boot(record, spec, base, action="vm.reset")
         except Exception as exc:
             record.status = "failed"
@@ -340,6 +341,7 @@ class VmManager:
             qmp_socket=str(Path(self._config.paths.qmp) / f"{vm_id}.sock"),
             qga_socket=str(Path(self._config.paths.qmp) / f"{vm_id}.qga.sock"),
             vnc_port=self._next_vnc_port(),
+            ssh_port=self._next_ssh_port(),
             subnet=subnet,
             gateway=gateway,
             guest_ip=guest_ip,
@@ -374,7 +376,15 @@ class VmManager:
 
     def _next_vnc_port(self) -> int:
         used = {record.vnc_port for record in self._records.values() if record.vnc_port}
-        for port in _RVM_PORTS:
+        return self._free_port(_RVM_PORTS, used, "VNC")
+
+    def _next_ssh_port(self) -> int:
+        used = {r.ssh_port for r in self._records.values() if r.ssh_port and r.status in _ACTIVE}
+        return self._free_port(range(22000, 23000), used, "SSH")
+
+    @staticmethod
+    def _free_port(ports: range, used: set[int], service: str) -> int:
+        for port in ports:
             if port in used:
                 continue
             with socket.socket() as probe:
@@ -383,7 +393,7 @@ class VmManager:
                 except OSError:
                     continue
                 return port
-        raise VmError("No VNC port is available for an RVM.")
+        raise VmError(f"No {service} port is available for an RVM.")
 
     async def _watch(self, record: RuntimeRecord) -> None:
         loop = asyncio.get_running_loop()

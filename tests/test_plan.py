@@ -130,7 +130,7 @@ def test_plan_windows_attaches_virtio_and_autounattend(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('template', ['windows-11', 'windows-11-dev'])
-def test_windows_tools_and_wrong_iso_guard(tmp_path: Path, template: str) -> None:
+def test_windows_tools_and_wrong_iso_guard(tmp_path: Path, template: str, build_passwords) -> None:
     cfg = _config(tmp_path)
     wrong = _iso(tmp_path, 'ubuntu-24.04-desktop-amd64.iso')
     with pytest.raises(BuildError, match='compatible ISO'):
@@ -153,6 +153,13 @@ def test_windows_tools_and_wrong_iso_guard(tmp_path: Path, template: str) -> Non
                  'Git.Git', 'Python.Python.3.15', 'astral-sh.uv', 'Microsoft.PowerShell', 'Microsoft.OpenSSH.Preview'):
         assert tool in before
     assert 'Get-WindowsDriver' in after and 'QEMU-GA' in after and 'verification.log' in after
+    assert 'finalize.ps1' in next(line for line in drivers.splitlines() if 'shutdown_command' in line)
+    assert 'Get-NetTCPConnection -State Listen -LocalPort 22' in after
+    assert after.index('Set-Complexity 0') < after.index('Set-LocalUser -Name virthouse') < after.index('Set-Complexity $original')
+    assert f"ConvertTo-SecureString '{build_passwords['windows_login']}'" in after
+    assert 'Remove-ItemProperty -Path $winlogon -Name AutoLogonCount' in after
+    for key, value in [('DefaultUserName', 'virthouse'), ('DefaultPassword', build_passwords['windows_login']), ('AutoAdminLogon', '1')]:
+        assert f"Set-ItemProperty -Path $winlogon -Name {key} -Value '{value}'" in after
 
 
 def test_plan_unknown_iso_is_rejected(tmp_path: Path) -> None:

@@ -25,7 +25,8 @@ communicator: winrm
 username: virthouse
 password: __VH_WINDOWS_SETUP__
 timeout: 2h
-shutdown_command: shutdown /s /t 10 /f /d p:4:1 /c Packer_Shutdown
+# Keep the bootstrap password until the last WinRM command.
+shutdown_command: powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\VirtHouse\VirtIO\finalize.ps1"
 shutdown_timeout: 10m
 provisioners:
   - type: powershell
@@ -380,8 +381,44 @@ provisioners:
           $service.WaitForStatus('Running',[TimeSpan]::FromSeconds(60))
           Write-Output "Service running: $name"
       }
+      if (!(Get-NetTCPConnection -State Listen -LocalPort 22 | Where-Object OwningProcess -eq (Get-CimInstance Win32_Service -Filter "Name='sshd'").ProcessId)) {
+          throw 'sshd is not listening on port 22 after reboot'
+      }
       Get-Service VirtioFsSvc,WinFsp.Launcher | Format-Table -AutoSize
       Stop-Transcript
+
+      $finalize = {
+          $ErrorActionPreference = 'Stop'
+          $cfg = Join-Path $PSScriptRoot 'password.inf'
+          $db = Join-Path $PSScriptRoot 'password.sdb'
+          function Set-Complexity([int]$value) {
+              '[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1', '[System Access]', "PasswordComplexity = $value" | Set-Content $cfg -Encoding Unicode
+              secedit.exe /configure /db $db /cfg $cfg /overwrite /areas SECURITYPOLICY /quiet
+              if ($LASTEXITCODE -ne 0) { throw 'Cannot apply local password policy' }
+          }
+          secedit.exe /export /cfg $cfg /areas SECURITYPOLICY /quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot export local password policy' }
+          if ((Get-Content $cfg -Raw) -notmatch '(?m)^PasswordComplexity\s*=\s*([01])') { throw 'Missing complexity policy' }
+          $original = [int]$Matches[1]
+          try {
+              if ($original) { Set-Complexity 0 }
+              Set-LocalUser -Name virthouse -Password (ConvertTo-SecureString '__VH_WINDOWS_LOGIN__' -AsPlainText -Force)
+          } finally {
+              if ($original) { Set-Complexity $original }
+              Remove-Item $cfg, $db -ErrorAction SilentlyContinue
+          }
+          # Replace Setup's limited AutoLogon with persistent console login for this lab VM.
+          $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+          Remove-ItemProperty -Path $winlogon -Name AutoLogonCount -ErrorAction SilentlyContinue
+          Set-ItemProperty -Path $winlogon -Name DefaultDomainName -Value $env:COMPUTERNAME
+          Set-ItemProperty -Path $winlogon -Name DefaultUserName -Value 'virthouse'
+          Set-ItemProperty -Path $winlogon -Name DefaultPassword -Value '__VH_WINDOWS_LOGIN__'
+          Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value '1'
+          # Do not expose the build-only WinRM service with the lab password on next boot.
+          Set-Service WinRM -StartupType Disabled
+          shutdown.exe /s /t 10 /f /d p:4:1 /c Packer_Shutdown
+      }
+      $finalize.ToString() | Set-Content (Join-Path $tools 'finalize.ps1') -Encoding UTF8
 
 floppy_files:
   Autounattend.xml: &unattend |

@@ -99,6 +99,7 @@ def test_qemu_commands_use_overlay_and_assigned_address(tmp_path: Path) -> None:
         overlay=str(tmp_path / "abc.qcow2"),
         qmp_socket=str(tmp_path / "abc.sock"),
         vnc_port=5900,
+        ssh_port=22000,
         subnet="192.168.100.0/24",
         gateway="192.168.100.1",
         guest_ip="192.168.100.2",
@@ -111,6 +112,8 @@ def test_qemu_commands_use_overlay_and_assigned_address(tmp_path: Path) -> None:
     assert f"file={record.overlay},if=none,id=satahd,format=qcow2" in windows
     assert "ide-hd,drive=satahd,bus=ide.3" in windows
     assert "net=192.168.100.0/24,host=192.168.100.1,dhcpstart=192.168.100.2" in "".join(argv)
+    for command in (argv, windows):
+        assert command[command.index('-netdev') + 1].endswith(',hostfwd=tcp:127.0.0.1:22000-192.168.100.2:22')
     assert argv[-2:] == ["-serial", "none"]
     assert "virtio-serial" not in argv
     record.qga_socket = str(tmp_path / "abc.qga.sock")

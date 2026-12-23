@@ -33,6 +33,7 @@ class RuntimeRecord(BaseModel):
     qmp_socket: str | None = None
     qga_socket: str | None = None
     vnc_port: int | None = None
+    ssh_port: int | None = None
     subnet: str | None = None
     gateway: str | None = None
     guest_ip: str | None = None

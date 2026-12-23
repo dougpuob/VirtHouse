@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from virthouse.config.loader import load_config
@@ -38,6 +39,19 @@ def test_ubuntu_desktop_template_loads_from_disk() -> None:
     assert "cmake" in template.user_data
     assert "libncurses-dev" in template.user_data
     assert "openssh-server" in template.user_data
+
+
+@pytest.mark.parametrize('edition', ['desktop', 'server'])
+def test_ubuntu_desktop_autologin(edition: str) -> None:
+    template = get_template(f'ubuntu-24.04-{edition}')
+    install = yaml.safe_load(template.user_data)['autoinstall']
+    if edition == 'server':
+        assert 'ubuntu-desktop-minimal' in install['packages']
+    commands = install['late-commands']
+    gdm = next(cmd for cmd in commands if '/etc/gdm3/custom.conf' in cmd)
+    assert 'AutomaticLoginEnable=true' in gdm
+    assert f"AutomaticLogin={install['identity']['username']}" in gdm
+    assert 'curtin in-target -- systemctl set-default graphical.target' in commands
 
 
 def test_common_fragments_are_not_listed_as_templates() -> None:

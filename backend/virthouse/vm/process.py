@@ -19,6 +19,9 @@ def qemu_argv(
     if record.vnc_port is None or record.overlay is None or record.qmp_socket is None:
         raise ValueError("runtime record is missing overlay, qmp socket, or vnc port")
     display = record.vnc_port - 5900
+    network = f"user,id=net0,net={record.subnet},host={record.gateway},dhcpstart={record.guest_ip}"
+    if record.ssh_port:
+        network += f",hostfwd=tcp:127.0.0.1:{record.ssh_port}-{record.guest_ip}:22"
     disk = ["-drive", f"file={record.overlay},if=virtio,format=qcow2"]
     if sata:
         disk = [
@@ -39,10 +42,7 @@ def qemu_argv(
         str(record.cpus),
         *disk,
         "-netdev",
-        (
-            "user,id=net0,"
-            f"net={record.subnet},host={record.gateway},dhcpstart={record.guest_ip}"
-        ),
+        network,
         "-device",
         "virtio-net-pci,netdev=net0",
         "-qmp",

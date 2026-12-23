@@ -45,6 +45,9 @@ user_data: |
     late-commands:
       - curtin in-target -- systemctl enable qemu-guest-agent
       - curtin in-target -- systemctl enable ssh
+      - |
+        sed -i '/^\[daemon\]$/a AutomaticLoginEnable=true\nAutomaticLogin=virthouse' /target/etc/gdm3/custom.conf
+      - curtin in-target -- systemctl set-default graphical.target
       # UEFI: after install, prefer the new ubuntu BootOrder entry over the ISO.
       # Packer leaves the CD attached; without this, reboot often boots the DVD again.
       - |

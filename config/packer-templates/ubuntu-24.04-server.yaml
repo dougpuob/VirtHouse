@@ -38,12 +38,17 @@ user_data: |
     ssh:
       install-server: true
       allow-pw: true
+    packages:
+      - ubuntu-desktop-minimal
     storage:
       layout:
         name: direct
     late-commands:
       - curtin in-target -- systemctl enable qemu-guest-agent
       - curtin in-target -- systemctl enable ssh
+      - |
+        sed -i '/^\[daemon\]$/a AutomaticLoginEnable=true\nAutomaticLogin=virthouse' /target/etc/gdm3/custom.conf
+      - curtin in-target -- systemctl set-default graphical.target
       - |
         if [ -d /sys/firmware/efi ]; then
           apt-get install -y efibootmgr
